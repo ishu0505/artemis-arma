@@ -5,5 +5,6 @@ pub mod model;
 pub mod paths;
 pub mod service;
 mod store;
+pub mod tui;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

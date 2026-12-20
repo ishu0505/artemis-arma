@@ -9,7 +9,9 @@ use artemis_arma::{
     model::{Effect, Eligibility, Mode, Moment, ProviderOutcome, Request, Rule, SessionKey},
     paths::UserPaths,
     service::{Resolution, Service, Submission},
+    tui::run_tui,
 };
+use serde_json::json;
 use std::{
     fs::{self, DirBuilder, Permissions},
     io::{self, BufRead, Read, Write},
@@ -44,6 +46,7 @@ fn install_signal_handlers() {
 
 const USAGE: &str = "Usage:
   artemis-arma daemon
+  artemis-arma ui [--path <filter>]
   artemis-arma status | watch | stop
   artemis-arma mode <session> <native|all|whitelist> [delay-ms]
   artemis-arma off <session|all>
@@ -107,9 +110,11 @@ fn run() -> Result<()> {
         "daemon" => run_daemon(args),
         "install" => run_install(args),
         "uninstall" => run_uninstall(args),
+        "ui" | "tui" => run_ui(args),
         "watch" => run_watch(),
-        "status" | "mode" | "off" | "cancel" | "rename" | "close" | "metadata" | "rule"
-        | "rules" | "history" | "stop" | "register" | "heartbeat" => {
+        "status" | "status-json" | "mode" | "off" | "cancel" | "rename" | "close" | "metadata"
+        | "rule" | "rules" | "rules-json" | "history" | "history-json" | "stop" | "register"
+        | "heartbeat" => {
             let paths = UserPaths::resolve()?;
             let mut full = vec![command];
             full.extend(args);
@@ -195,6 +200,29 @@ fn run_daemon(mut args: impl Iterator<Item = String>) -> Result<()> {
     let _ = fs::remove_file(paths.hook_capability_file());
     eprintln!("artemis daemon stopped");
     Ok(())
+}
+
+fn run_ui(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut filter = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--path" => {
+                let raw = args.next().ok_or("missing value for --path")?;
+                let resolved = Path::new(&raw)
+                    .canonicalize()
+                    .ok()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                    .unwrap_or(raw);
+                filter = Some(resolved);
+            }
+            "--filter" => {
+                filter = Some(args.next().ok_or("missing value for --filter")?);
+            }
+            other => return Err(format!("unknown ui option: {other}").into()),
+        }
+    }
+    let paths = UserPaths::resolve()?;
+    run_tui(&paths.control_socket(), filter)
 }
 
 fn run_watch() -> Result<()> {
@@ -581,6 +609,107 @@ fn execute_args(
         "heartbeat" => {
             service.heartbeat(next(&mut parts, "session")?.parse()?, now)?;
             writeln!(out, "ok")?;
+        }
+        "status-json" => {
+            let profile = ipc
+                .as_ref()
+                .map_or("simulation", |server| server.profile().name());
+            let rows = service.status(now)?;
+            let delays: std::collections::HashMap<i64, u64> = rows
+                .iter()
+                .map(|row| (row.session.id, row.session.delay_ms))
+                .collect();
+            let sessions: Vec<_> = rows
+                .into_iter()
+                .map(|row| {
+                    let s = row.session;
+                    json!({
+                        "id": s.id,
+                        "provider": s.key.provider,
+                        "provider_id": s.key.provider_id,
+                        "name": s.name,
+                        "scope": s.key.scope.to_string_lossy(),
+                        "branch": s.branch,
+                        "terminal": s.terminal,
+                        "activity": s.activity,
+                        "live": row.live,
+                        "active_mode": row.active_mode.name(),
+                        "saved_mode": s.saved_mode.name(),
+                        "delay_ms": s.delay_ms,
+                        "pending": row.pending,
+                        "last_seen_ms": s.last_seen_ms,
+                    })
+                })
+                .collect();
+            let pending: Vec<_> = service
+                .pending_status(now)
+                .into_iter()
+                .map(|p| {
+                    json!({
+                        "session_id": p.session_id,
+                        "request_id": p.request_id,
+                        "tool": p.tool,
+                        "operation": p.operation,
+                        "remaining_ms": p.remaining_ms as u64,
+                        "delay_ms": delays.get(&p.session_id).copied().unwrap_or(500),
+                    })
+                })
+                .collect();
+            writeln!(
+                out,
+                "{}",
+                json!({
+                    "profile": profile,
+                    "sessions": sessions,
+                    "pending": pending,
+                })
+            )?;
+        }
+        "rules-json" => {
+            let scope = session_scope(next(&mut parts, "scope")?)?;
+            let rules: Vec<_> = service
+                .rules(scope)?
+                .into_iter()
+                .map(|r| {
+                    json!({
+                        "scope": r.scope,
+                        "effect": r.effect.name(),
+                        "field": r.field,
+                        "value": r.value,
+                    })
+                })
+                .collect();
+            writeln!(out, "{}", serde_json::Value::Array(rules))?;
+        }
+        "history-json" => {
+            let limit: usize = parts
+                .next()
+                .map(str::parse)
+                .transpose()?
+                .unwrap_or(50)
+                .min(200);
+            let rows: Vec<_> = service
+                .history(now)?
+                .into_iter()
+                .take(limit)
+                .map(|row| {
+                    json!({
+                        "session_id": row.session_id,
+                        "request_id": row.request_id,
+                        "provider": row.provider,
+                        "session_name": row.session_name,
+                        "tool": row.tool,
+                        "category": row.category,
+                        "operation": row.operation,
+                        "mode": row.mode,
+                        "outcome": row.outcome,
+                        "reason": row.reason,
+                        "delay_ms": row.delay_ms,
+                        "latency_ms": row.latency_ms,
+                    })
+                })
+                .collect();
+            writeln!(out, "{}", serde_json::Value::Array(rows))?;
         }
         "status" => {
             if let Some(server) = ipc.as_ref() {

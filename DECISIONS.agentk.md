@@ -17,3 +17,4 @@ step.
 | [D-005](docs/decisions/D-005-simulation-ipc.agentk.md) | Separate simulation controller and adapter IPC | accepted | 2026-12-20 |
 | [D-006](docs/decisions/D-006-installation-profiles.agentk.md) | Per-machine installation profiles and uninstall | accepted | 2026-12-20 |
 | [D-007](docs/decisions/D-007-simple-provider-bridge.agentk.md) | Simple-profile provider bridge and conservative classification | accepted | 2026-12-20 |
+| [D-008](docs/decisions/D-008-terminal-dashboard.agentk.md) | Interactive terminal dashboard over the daemon control socket | accepted | 2026-12-21 |

@@ -169,11 +169,14 @@ artemis-arma uninstall
 | `src/ipc.rs` | Adapter IPC, auto-discovery capability, and background control socket |
 | `src/adapters.rs` | Provider event normalization and single-request response formats |
 | `src/install.rs` | Opt-in hook wiring, launchd/systemd user units, manifest and uninstall |
+| `src/tui.rs` | Interactive terminal dashboard (`artemis-arma ui`) over `control.sock` |
 | `src/main.rs` | Daemon, remote CLI controller, live watch, install/uninstall and simulation |
 | `tests/service.rs` | State-machine and persistence integration tests |
 | `tests/ipc.rs` | Socket, capability and authorization tests |
 | `tests/adapters.rs` | Provider JSON and conservative classification tests |
 | `tests/install.rs` | Install/uninstall, service unit rendering and end-to-end daemon tests |
+| `tests/tui.rs` | TUI state, rendering, filtering and daemon JSON endpoint tests |
+| `tests/verify_service_invariants.rs` | Bounded exhaustive state-machine invariant verifier |
 
 Each exact provider, provider session ID and canonical worktree combination
 gets a distinct registry ID. Registration after restart begins in Native

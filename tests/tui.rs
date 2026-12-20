@@ -1,0 +1,281 @@
+use artemis_arma::{
+    Result,
+    tui::{InputMode, Tab, TuiState, handle_key, next_mode, render, step_delay},
+};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{Terminal, backend::TestBackend};
+use serde_json::json;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::Duration,
+};
+
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+fn temp_dir(prefix: &str) -> Result<PathBuf> {
+    let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    fs::create_dir_all(&parent)?;
+    let dir = parent.join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+#[test]
+fn tui_state_filters_navigates_and_renders_cleanly() -> Result<()> {
+    let mut state = TuiState::new(None);
+    let payload = json!({
+        "profile": "simple",
+        "sessions": [
+            {
+                "id": 1,
+                "provider": "claude",
+                "provider_id": "c-1",
+                "name": "notes-app",
+                "scope": "/home/user/notes",
+                "branch": "main",
+                "live": true,
+                "active_mode": "whitelist",
+                "saved_mode": "whitelist",
+                "delay_ms": 500,
+                "pending": 1
+            },
+            {
+                "id": 2,
+                "provider": "agy",
+                "provider_id": "a-2",
+                "name": "api-server",
+                "scope": "/home/user/api",
+                "branch": "dev",
+                "live": true,
+                "active_mode": "native",
+                "saved_mode": "native",
+                "delay_ms": 200,
+                "pending": 0
+            }
+        ],
+        "pending": [
+            {
+                "session_id": 1,
+                "request_id": "req-1",
+                "tool": "Bash",
+                "operation": "git:status",
+                "remaining_ms": 250,
+                "delay_ms": 500
+            }
+        ]
+    });
+    state.apply_status_json(&payload.to_string())?;
+    assert!(state.daemon_online);
+    assert_eq!(state.filtered_sessions().len(), 2);
+    assert_eq!(state.selected_session().unwrap().id, 1);
+
+    let dummy_sock = Path::new("/nonexistent/control.sock");
+    assert!(!handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        dummy_sock
+    ));
+    assert_eq!(state.selected_session().unwrap().id, 2);
+
+    // Filter by path substring.
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert_eq!(state.input_mode, InputMode::Filter);
+    for ch in "notes".chars() {
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            dummy_sock,
+        );
+    }
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert_eq!(state.input_mode, InputMode::Normal);
+    assert_eq!(state.filtered_sessions().len(), 1);
+    assert_eq!(state.selected_session().unwrap().id, 1);
+
+    // Render all 3 tabs into an in-memory TestBackend to verify layout never panics.
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend)?;
+    for tab in [Tab::Pending, Tab::Rules, Tab::History] {
+        state.active_tab = tab;
+        terminal.draw(|frame| render(frame, &state))?;
+    }
+
+    assert_eq!(next_mode("native"), "whitelist");
+    assert_eq!(next_mode("whitelist"), "all");
+    assert_eq!(next_mode("all"), "native");
+    assert_eq!(step_delay(500, true), 2000);
+    assert_eq!(step_delay(500, false), 200);
+
+    // Quit key returns true.
+    assert!(handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+        dummy_sock
+    ));
+    Ok(())
+}
+
+#[test]
+fn tui_pins_selection_by_id_scopes_cancel_and_restores_filter_on_esc() -> Result<()> {
+    let mut state = TuiState::new(Some("prod".into()));
+    let initial = json!({
+        "profile": "simple",
+        "sessions": [
+            {"id": 1, "provider": "claude", "provider_id": "s1", "name": "prod-one", "scope": "/prod/one", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 1},
+            {"id": 3, "provider": "agy", "provider_id": "s3", "name": "prod-api", "scope": "/prod/api", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 0}
+        ],
+        "pending": [
+            {"session_id": 1, "request_id": "req-1", "tool": "Bash", "operation": "git:status", "remaining_ms": 200, "delay_ms": 500}
+        ]
+    });
+    state.apply_status_json(&initial.to_string())?;
+    let dummy_sock = Path::new("/nonexistent/control.sock");
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert_eq!(state.selected_session().unwrap().id, 3);
+
+    // 1. A new session (#2) appears earlier in the list on refresh -> selection stays pinned to #3!
+    let refreshed = json!({
+        "profile": "simple",
+        "sessions": [
+            {"id": 1, "provider": "claude", "provider_id": "s1", "name": "prod-one", "scope": "/prod/one", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 1},
+            {"id": 2, "provider": "codex", "provider_id": "s2", "name": "prod-worker", "scope": "/prod/worker", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 0},
+            {"id": 3, "provider": "agy", "provider_id": "s3", "name": "prod-api", "scope": "/prod/api", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 0}
+        ],
+        "pending": [
+            {"session_id": 1, "request_id": "req-1", "tool": "Bash", "operation": "git:status", "remaining_ms": 200, "delay_ms": 500}
+        ]
+    });
+    state.apply_status_json(&refreshed.to_string())?;
+    assert_eq!(state.selected_session().unwrap().id, 3);
+
+    // 2. active_pending() is None for #3 (does NOT show or cancel #1's pending request).
+    assert!(state.active_pending().is_none());
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert!(state.banner.is_none());
+
+    // 3. Typing a draft filter and pressing Esc restores prior filter ("prod") cleanly.
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    for ch in "zzz".chars() {
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            dummy_sock,
+        );
+    }
+    assert!(state.filtered_sessions().is_empty());
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert_eq!(state.input_mode, InputMode::Normal);
+    assert_eq!(state.filter, "prod");
+    assert_eq!(state.filtered_sessions().len(), 3);
+    assert_eq!(state.selected_session().unwrap().id, 3);
+    Ok(())
+}
+
+#[test]
+fn daemon_json_endpoints_power_tui_state_and_actions() -> Result<()> {
+    let root = temp_dir("tui-daemon-test")?;
+    let data_dir = root.join("data");
+    let runtime_dir = root.join("run");
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_artemis-arma"));
+    let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR")).canonicalize()?;
+
+    let mut daemon = Command::new(&bin)
+        .arg("daemon")
+        .env("ARTEMIS_DATA_DIR", &data_dir)
+        .env("ARTEMIS_RUNTIME_DIR", &runtime_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+
+    let control_sock = runtime_dir.join("control.sock");
+    for _ in 0..100 {
+        if control_sock.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(control_sock.exists());
+
+    let run_cli = |args: &[&str]| -> Result<String> {
+        let output = Command::new(&bin)
+            .args(args)
+            .env("ARTEMIS_DATA_DIR", &data_dir)
+            .env("ARTEMIS_RUNTIME_DIR", &runtime_dir)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "cli {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+
+    run_cli(&["register", "claude", "tui-sess", cwd.to_str().unwrap()])?;
+    run_cli(&["rule", "add", "global", "allow", "operation", "git:status"])?;
+
+    let mut state = TuiState::new(None);
+    state.apply_status_json(&run_cli(&["status-json"])?)?;
+    state.apply_rules_json(&run_cli(&["rules-json", "1"])?)?;
+    state.apply_history_json(&run_cli(&["history-json", "10"])?)?;
+
+    assert_eq!(state.sessions.len(), 1);
+    assert_eq!(state.sessions[0].active_mode, "native");
+    assert_eq!(state.rules.len(), 1);
+    assert_eq!(state.rules[0].value, "git:status");
+
+    // Pressing `m` sends `mode 1 whitelist 500` over control.sock!
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
+        &control_sock,
+    );
+    state.apply_status_json(&run_cli(&["status-json"])?)?;
+    assert_eq!(state.sessions[0].active_mode, "whitelist");
+
+    // Pressing `X` sends emergency `off all`.
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT),
+        &control_sock,
+    );
+    state.apply_status_json(&run_cli(&["status-json"])?)?;
+    assert_eq!(state.sessions[0].active_mode, "native");
+
+    run_cli(&["stop"])?;
+    assert!(daemon.wait()?.success());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
