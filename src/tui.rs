@@ -1,6 +1,6 @@
 use crate::{Result, ipc::control_request_args};
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -90,9 +90,11 @@ pub struct TuiState {
     pub pending: Vec<PendingSnapshot>,
     pub rules: Vec<RuleSnapshot>,
     pub history: Vec<HistorySnapshot>,
-    pub selected_index: usize,
+    pub selected_session_id: Option<i64>,
     pub active_tab: Tab,
     pub filter: String,
+    pub filter_before_edit: String,
+    pub rename_target_id: Option<i64>,
     pub input_mode: InputMode,
     pub input_buffer: String,
 }
@@ -107,9 +109,11 @@ impl TuiState {
             pending: Vec::new(),
             rules: Vec::new(),
             history: Vec::new(),
-            selected_index: 0,
+            selected_session_id: None,
             active_tab: Tab::Pending,
             filter: initial_filter.unwrap_or_default(),
+            filter_before_edit: String::new(),
+            rename_target_id: None,
             input_mode: InputMode::Normal,
             input_buffer: String::new(),
         }
@@ -134,33 +138,44 @@ impl TuiState {
             .collect()
     }
 
-    pub fn selected_session(&self) -> Option<&SessionSnapshot> {
+    pub fn selected_index(&self) -> Option<usize> {
         let visible = self.filtered_sessions();
         if visible.is_empty() {
             return None;
         }
-        let idx = self.selected_index.min(visible.len() - 1);
+        if let Some(target_id) = self.selected_session_id
+            && let Some(pos) = visible.iter().position(|s| s.id == target_id)
+        {
+            return Some(pos);
+        }
+        Some(0)
+    }
+
+    pub fn selected_session(&self) -> Option<&SessionSnapshot> {
+        let visible = self.filtered_sessions();
+        let idx = self.selected_index()?;
         Some(visible[idx])
     }
 
-    pub fn clamp_selection(&mut self) {
-        let count = self.filtered_sessions().len();
-        if count == 0 {
-            self.selected_index = 0;
-        } else if self.selected_index >= count {
-            self.selected_index = count - 1;
-        }
+    /// Pending countdown for the currently selected session (single source of truth for UI and `c`).
+    pub fn active_pending(&self) -> Option<&PendingSnapshot> {
+        let selected = self.selected_session()?;
+        self.pending.iter().find(|p| p.session_id == selected.id)
+    }
+
+    pub fn sync_selection(&mut self) {
+        self.selected_session_id = self.selected_session().map(|s| s.id);
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        let count = self.filtered_sessions().len();
-        if count == 0 {
-            self.selected_index = 0;
+        let visible = self.filtered_sessions();
+        if visible.is_empty() {
+            self.selected_session_id = None;
             return;
         }
-        let current = self.selected_index.min(count - 1) as isize;
-        let next = (current + delta).clamp(0, (count - 1) as isize) as usize;
-        self.selected_index = next;
+        let current = self.selected_index().unwrap_or(0) as isize;
+        let next = (current + delta).clamp(0, (visible.len() - 1) as isize) as usize;
+        self.selected_session_id = Some(visible[next].id);
     }
 
     pub fn apply_status_json(&mut self, raw: &str) -> Result<()> {
@@ -181,7 +196,7 @@ impl TuiState {
             .map(|rows| rows.iter().filter_map(parse_pending).collect())
             .unwrap_or_default();
         self.daemon_online = true;
-        self.clamp_selection();
+        self.sync_selection();
         Ok(())
     }
 
@@ -297,6 +312,9 @@ fn refresh(state: &mut TuiState, socket: &Path) {
             state.daemon_online = false;
             state.sessions.clear();
             state.pending.clear();
+            state.rules.clear();
+            state.history.clear();
+            state.selected_session_id = None;
             state.banner = Some("daemon offline — start with `artemis-arma daemon`".into());
             return;
         }
@@ -321,6 +339,9 @@ fn refresh(state: &mut TuiState, socket: &Path) {
 
 /// Handle one keypress; returns true when the dashboard should exit.
 pub fn handle_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool {
+    if key.kind != KeyEventKind::Press {
+        return false;
+    }
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
         return true;
     }
@@ -336,21 +357,21 @@ fn handle_filter_key(state: &mut TuiState, key: KeyEvent) -> bool {
         KeyCode::Enter => {
             state.filter = state.input_buffer.clone();
             state.input_mode = InputMode::Normal;
-            state.clamp_selection();
+            state.sync_selection();
         }
         KeyCode::Esc => {
+            state.filter = state.filter_before_edit.clone();
             state.input_buffer.clear();
             state.input_mode = InputMode::Normal;
+            state.sync_selection();
         }
         KeyCode::Backspace => {
             state.input_buffer.pop();
             state.filter = state.input_buffer.clone();
-            state.clamp_selection();
         }
         KeyCode::Char(ch) if !ch.is_control() => {
             state.input_buffer.push(ch);
             state.filter = state.input_buffer.clone();
-            state.clamp_selection();
         }
         _ => {}
     }
@@ -361,16 +382,18 @@ fn handle_rename_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
     match key.code {
         KeyCode::Enter => {
             let new_name = state.input_buffer.trim().to_owned();
+            let target_id = state.rename_target_id.take();
             state.input_mode = InputMode::Normal;
-            if let Some(session) = state.selected_session()
+            if let Some(id) = target_id
                 && !new_name.is_empty()
             {
-                let args = vec!["rename".into(), session.id.to_string(), new_name];
+                let args = vec!["rename".into(), id.to_string(), new_name];
                 send_action(state, socket, &args);
             }
         }
         KeyCode::Esc => {
             state.input_buffer.clear();
+            state.rename_target_id = None;
             state.input_mode = InputMode::Normal;
         }
         KeyCode::Backspace => {
@@ -400,18 +423,20 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
         KeyCode::Char('2') => state.active_tab = Tab::Rules,
         KeyCode::Char('3') => state.active_tab = Tab::History,
         KeyCode::Char('/') => {
+            state.filter_before_edit = state.filter.clone();
             state.input_buffer = state.filter.clone();
             state.input_mode = InputMode::Filter;
         }
         KeyCode::Esc => {
             if !state.filter.is_empty() {
                 state.filter.clear();
-                state.clamp_selection();
+                state.sync_selection();
             }
         }
         KeyCode::Char('r') => {
-            if let Some(session) = state.selected_session() {
-                state.input_buffer = session.name.clone();
+            if let Some(session) = state.selected_session().cloned() {
+                state.rename_target_id = Some(session.id);
+                state.input_buffer = session.name;
                 state.input_mode = InputMode::Rename;
             }
         }
@@ -459,12 +484,7 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
             send_action(state, socket, &args);
         }
         KeyCode::Char('c') => {
-            let target = state
-                .selected_session()
-                .and_then(|s| state.pending.iter().find(|p| p.session_id == s.id))
-                .or_else(|| state.pending.first())
-                .cloned();
-            if let Some(pending) = target {
+            if let Some(pending) = state.active_pending().cloned() {
                 let args = vec![
                     "cancel".into(),
                     pending.session_id.to_string(),
@@ -622,8 +642,8 @@ fn render_sessions(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiSt
     .highlight_symbol("> ");
 
     let mut table_state = TableState::default();
-    if !visible.is_empty() {
-        table_state.select(Some(state.selected_index.min(visible.len() - 1)));
+    if let Some(idx) = state.selected_index() {
+        table_state.select(Some(idx));
     }
     frame.render_stateful_widget(table, area, &mut table_state);
 }
@@ -661,9 +681,13 @@ fn render_bottom(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiStat
 }
 
 fn render_pending(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiState) {
-    let Some(first) = state.pending.first() else {
-        let empty = Paragraph::new("No active countdowns. Press `m` on a live session to enable whitelist/all mode.")
-            .block(Block::default().borders(Borders::ALL));
+    let Some(first) = state.active_pending() else {
+        let msg = if state.pending.is_empty() {
+            "No active countdowns. Press `m` on a live session to enable whitelist/all mode."
+        } else {
+            "No active countdown for the selected session (other sessions have pending requests)."
+        };
+        let empty = Paragraph::new(msg).block(Block::default().borders(Borders::ALL));
         frame.render_widget(empty, area);
         return;
     };

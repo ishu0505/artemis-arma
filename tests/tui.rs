@@ -132,6 +132,78 @@ fn tui_state_filters_navigates_and_renders_cleanly() -> Result<()> {
 }
 
 #[test]
+fn tui_pins_selection_by_id_scopes_cancel_and_restores_filter_on_esc() -> Result<()> {
+    let mut state = TuiState::new(Some("prod".into()));
+    let initial = json!({
+        "profile": "simple",
+        "sessions": [
+            {"id": 1, "provider": "claude", "provider_id": "s1", "name": "prod-one", "scope": "/prod/one", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 1},
+            {"id": 3, "provider": "agy", "provider_id": "s3", "name": "prod-api", "scope": "/prod/api", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 0}
+        ],
+        "pending": [
+            {"session_id": 1, "request_id": "req-1", "tool": "Bash", "operation": "git:status", "remaining_ms": 200, "delay_ms": 500}
+        ]
+    });
+    state.apply_status_json(&initial.to_string())?;
+    let dummy_sock = Path::new("/nonexistent/control.sock");
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert_eq!(state.selected_session().unwrap().id, 3);
+
+    // 1. A new session (#2) appears earlier in the list on refresh -> selection stays pinned to #3!
+    let refreshed = json!({
+        "profile": "simple",
+        "sessions": [
+            {"id": 1, "provider": "claude", "provider_id": "s1", "name": "prod-one", "scope": "/prod/one", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 1},
+            {"id": 2, "provider": "codex", "provider_id": "s2", "name": "prod-worker", "scope": "/prod/worker", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 0},
+            {"id": 3, "provider": "agy", "provider_id": "s3", "name": "prod-api", "scope": "/prod/api", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 0}
+        ],
+        "pending": [
+            {"session_id": 1, "request_id": "req-1", "tool": "Bash", "operation": "git:status", "remaining_ms": 200, "delay_ms": 500}
+        ]
+    });
+    state.apply_status_json(&refreshed.to_string())?;
+    assert_eq!(state.selected_session().unwrap().id, 3);
+
+    // 2. active_pending() is None for #3 (does NOT show or cancel #1's pending request).
+    assert!(state.active_pending().is_none());
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert!(state.banner.is_none());
+
+    // 3. Typing a draft filter and pressing Esc restores prior filter ("prod") cleanly.
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    for ch in "zzz".chars() {
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            dummy_sock,
+        );
+    }
+    assert!(state.filtered_sessions().is_empty());
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert_eq!(state.input_mode, InputMode::Normal);
+    assert_eq!(state.filter, "prod");
+    assert_eq!(state.filtered_sessions().len(), 3);
+    assert_eq!(state.selected_session().unwrap().id, 3);
+    Ok(())
+}
+
+#[test]
 fn daemon_json_endpoints_power_tui_state_and_actions() -> Result<()> {
     let root = temp_dir("tui-daemon-test")?;
     let data_dir = root.join("data");

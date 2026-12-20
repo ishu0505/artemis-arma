@@ -206,7 +206,7 @@ fn run_ui(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut filter = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--path" | "--filter" => {
+            "--path" => {
                 let raw = args.next().ok_or("missing value for --path")?;
                 let resolved = Path::new(&raw)
                     .canonicalize()
@@ -214,6 +214,9 @@ fn run_ui(mut args: impl Iterator<Item = String>) -> Result<()> {
                     .and_then(|p| p.to_str().map(str::to_owned))
                     .unwrap_or(raw);
                 filter = Some(resolved);
+            }
+            "--filter" => {
+                filter = Some(args.next().ok_or("missing value for --filter")?);
             }
             other => return Err(format!("unknown ui option: {other}").into()),
         }
