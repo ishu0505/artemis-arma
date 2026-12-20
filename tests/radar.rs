@@ -2,7 +2,7 @@ use artemis_arma::{
     Result,
     radar::{
         RadarProcess, classify_process_args, deduplicate_radar, parse_lsof_cwd_output,
-        parse_proc_cmdline, parse_ps_output, scan_proc_root,
+        parse_macos_ps_tables, parse_proc_cmdline, scan_proc_root,
     },
 };
 use std::{
@@ -47,7 +47,7 @@ fn classifies_interactive_agent_clis_and_excludes_daemons() {
         Some("codex")
     );
 
-    // Background daemons, helper binaries, and unrelated commands must be excluded.
+    // Background daemons, helper binaries, runtime eval/preload flags, and unrelated commands.
     assert_eq!(
         classify_process_args(&[
             "/Users/ishu/.codex/bin/codex",
@@ -58,11 +58,20 @@ fn classifies_interactive_agent_clis_and_excludes_daemons() {
         None
     );
     assert_eq!(
+        classify_process_args(&["codex", "--config", "model=o3", "app-server"]),
+        None
+    );
+    assert_eq!(
         classify_process_args(&["/Users/ishu/.codex/bin/codex-code-mode-host"]),
         None
     );
     assert_eq!(classify_process_args(&["claude", "mcp", "serve"]), None);
     assert_eq!(classify_process_args(&["claude", "--version"]), None);
+    assert_eq!(classify_process_args(&["node", "-e", "claude"]), None);
+    assert_eq!(
+        classify_process_args(&["node", "-r", "/tmp/claude.js", "server.js"]),
+        None
+    );
     assert_eq!(
         classify_process_args(&["artemis-arma", "hook", "claude"]),
         None
@@ -72,20 +81,33 @@ fn classifies_interactive_agent_clis_and_excludes_daemons() {
 }
 
 #[test]
-fn parses_macos_ps_and_lsof_cwd_output() {
-    let ps_raw = "\
+fn parses_macos_ps_tables_with_spaces_and_lsof_cwd_output() {
+    let comm_raw = "\
+ 9805 /Users/ishu/.codex/bin/codex
+56685 /Users/ishu/.codex/bin/codex-code-mode-host
+12146 claude
+12345 /Applications/My App/claude
+22222 /Users/alice/claude helper/my-tool
+60195 agy
+61939 codex
+99999 claude
+";
+    let args_raw = "\
  9805 /Users/ishu/.codex/bin/codex app-server --listen unix://
 56685 /Users/ishu/.codex/bin/codex-code-mode-host --listen grpc+stdio://
 12146 claude --dangerously-skip-permissions
+12345 /Applications/My App/claude --dangerously-skip-permissions
+22222 /Users/alice/claude helper/my-tool --run
 60195 agy --dangerously-skip-permissions
 61939 codex --yolo
 99999 claude
 ";
-    let candidates = parse_ps_output(ps_raw, 99999);
+    let candidates = parse_macos_ps_tables(comm_raw, args_raw, 99999);
     assert_eq!(
         candidates,
         vec![
             (12146, "claude".into()),
+            (12345, "claude".into()),
             (60195, "agy".into()),
             (61939, "codex".into()),
         ]
@@ -167,45 +189,106 @@ fn parses_linux_proc_cmdline_and_scans_synthetic_proc_root() -> Result<()> {
 }
 
 #[test]
-fn deduplicates_radar_with_multiset_counts_per_provider_and_scope() {
+fn deduplicates_radar_with_multiset_counts_and_subdir_scopes() -> Result<()> {
+    let root = temp_dir("radar-dedup-subdir")?;
+    let repo = root.join("repo-a");
+    let subdir = repo.join("src");
+    fs::create_dir_all(repo.join(".git"))?;
+    fs::create_dir_all(&subdir)?;
+    let canon_repo = repo.canonicalize()?;
+
     let radar = vec![
         RadarProcess {
             pid: 101,
             provider: "claude".into(),
-            scope: PathBuf::from("/work/repo-a/"),
+            scope: canon_repo.clone(),
             branch: Some("main".into()),
         },
         RadarProcess {
             pid: 102,
             provider: "claude".into(),
-            scope: PathBuf::from("/work/repo-a"),
+            scope: canon_repo.clone(),
             branch: Some("main".into()),
         },
         RadarProcess {
             pid: 201,
             provider: "codex".into(),
-            scope: PathBuf::from("/work/repo-a"),
+            scope: canon_repo,
             branch: Some("main".into()),
         },
     ];
 
-    // No live sessions -> all 3 unhooked processes visible.
-    assert_eq!(deduplicate_radar(&radar, &[]).len(), 3);
-
-    // One live claude session in /work/repo-a -> hides 1 claude, keeps the 2nd claude + codex.
-    let one_claude = deduplicate_radar(&radar, &[("claude", "/work/repo-a")]);
+    // Live session registered on repo subdirectory still deduplicates against git-root radar process.
+    let subdir_str = subdir.to_string_lossy().into_owned();
+    let one_claude = deduplicate_radar(&radar, &[("claude", subdir_str.as_str())]);
     assert_eq!(
         one_claude.iter().map(|p| p.pid).collect::<Vec<_>>(),
         vec![102, 201]
     );
 
-    // Two live claude sessions in /work/repo-a -> hides both claudes, keeps codex.
     let two_claudes = deduplicate_radar(
         &radar,
-        &[("claude", "/work/repo-a"), ("claude", "/work/repo-a")],
+        &[
+            ("claude", subdir_str.as_str()),
+            ("claude", subdir_str.as_str()),
+        ],
     );
     assert_eq!(
         two_claudes.iter().map(|p| p.pid).collect::<Vec<_>>(),
         vec![201]
     );
+
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn exhaustive_multiset_deduplication_invariant_holds() {
+    // Exhaustively check exact multiset subtraction across 2 providers x 2 scopes (4^4 = 256 cases).
+    let buckets = [
+        ("claude", "/synth/repo-1"),
+        ("claude", "/synth/repo-2"),
+        ("codex", "/synth/repo-1"),
+        ("agy", "/synth/repo-2"),
+    ];
+    for r0 in 0..=3usize {
+        for r1 in 0..=3usize {
+            for l0 in 0..=3usize {
+                for l1 in 0..=3usize {
+                    let mut radar = Vec::new();
+                    let mut next_pid = 100u32;
+                    for (idx, count) in [(0, r0), (1, r1), (2, 1), (3, 1)] {
+                        for _ in 0..count {
+                            radar.push(RadarProcess {
+                                pid: next_pid,
+                                provider: buckets[idx].0.into(),
+                                scope: PathBuf::from(buckets[idx].1),
+                                branch: None,
+                            });
+                            next_pid += 1;
+                        }
+                    }
+                    let mut live = Vec::new();
+                    for _ in 0..l0 {
+                        live.push(buckets[0]);
+                    }
+                    for _ in 0..l1 {
+                        live.push(buckets[1]);
+                    }
+                    let out = deduplicate_radar(&radar, &live);
+                    let count_bucket = |b: (&str, &str)| {
+                        out.iter()
+                            .filter(|p| p.provider == b.0 && p.scope.as_os_str() == b.1)
+                            .count()
+                    };
+                    assert_eq!(count_bucket(buckets[0]), r0.saturating_sub(l0));
+                    assert_eq!(count_bucket(buckets[1]), r1.saturating_sub(l1));
+                    assert_eq!(count_bucket(buckets[2]), 1);
+                    assert_eq!(count_bucket(buckets[3]), 1);
+                    // Output preserves ascending PID order within input (subset, no fabrication).
+                    assert!(out.windows(2).all(|w| w[0].pid < w[1].pid));
+                }
+            }
+        }
+    }
 }

@@ -36,6 +36,24 @@ const EXCLUDED_SUBCOMMANDS: &[&str] = &[
     "-h",
 ];
 
+const RUNTIME_EVAL_FLAGS: &[&str] = &["-e", "--eval", "-p", "--print", "-c", "--check", "eval"];
+
+const RUNTIME_VALUE_FLAGS: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "-C",
+    "--conditions",
+    "--env-file",
+    "--env-file-if-exists",
+    "--inspect",
+    "--inspect-brk",
+    "--preload",
+    "--cwd",
+];
+
 /// Read-only OS process detected by the radar before its first approval hook fires.
 /// Intentionally carries no `session_id` so unhooked rows can never trigger automation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -133,13 +151,20 @@ pub fn scan_processes() -> Vec<RadarProcess> {
 
 #[cfg(target_os = "macos")]
 fn scan_macos(self_pid: u32) -> Vec<RadarProcess> {
-    let Ok(ps_out) = Command::new("ps").args(["-x", "-o", "pid=,args="]).output() else {
+    let Ok(comm_out) = Command::new("ps").args(["-x", "-o", "pid=,comm="]).output() else {
         return Vec::new();
     };
-    if !ps_out.status.success() {
+    let Ok(args_out) = Command::new("ps").args(["-x", "-o", "pid=,args="]).output() else {
+        return Vec::new();
+    };
+    if !comm_out.status.success() || !args_out.status.success() {
         return Vec::new();
     }
-    let candidates = parse_ps_output(&String::from_utf8_lossy(&ps_out.stdout), self_pid);
+    let candidates = parse_macos_ps_tables(
+        &String::from_utf8_lossy(&comm_out.stdout),
+        &String::from_utf8_lossy(&args_out.stdout),
+        self_pid,
+    );
     if candidates.is_empty() {
         return Vec::new();
     }
@@ -211,30 +236,52 @@ pub fn scan_proc_root(proc_root: &Path, self_pid: u32) -> Vec<RadarProcess> {
     results
 }
 
-/// Parse `ps -x -o pid=,args=` output into `(pid, provider)` candidates.
-pub fn parse_ps_output(raw: &str, self_pid: u32) -> Vec<(u32, String)> {
+/// Parse paired macOS `ps -x -o pid=,comm=` and `ps -x -o pid=,args=` output into `(pid, provider)`.
+pub fn parse_macos_ps_tables(comm_raw: &str, args_raw: &str, self_pid: u32) -> Vec<(u32, String)> {
+    let args_by_pid = parse_pid_lines(args_raw);
     let mut matches = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut tokens = trimmed.split_whitespace();
-        let Some(pid_str) = tokens.next() else {
-            continue;
-        };
-        let Ok(pid) = pid_str.parse::<u32>() else {
+
+    for line in comm_raw.lines() {
+        let Some((pid, comm)) = split_pid_line(line) else {
             continue;
         };
         if pid == self_pid {
             continue;
         }
-        let args: Vec<&str> = tokens.collect();
-        if let Some(provider) = classify_process_args(&args) {
+        let mut argv = vec![comm];
+        if let Some(&full_args) = args_by_pid.get(&pid) {
+            let tail = full_args.strip_prefix(comm).unwrap_or("");
+            argv.extend(tail.split_whitespace());
+        }
+        if let Some(provider) = classify_process_args(&argv) {
             matches.push((pid, provider.to_owned()));
         }
     }
     matches
+}
+
+fn parse_pid_lines(raw: &str) -> HashMap<u32, &str> {
+    let mut map = HashMap::new();
+    for line in raw.lines() {
+        if let Some((pid, rest)) = split_pid_line(line) {
+            map.insert(pid, rest);
+        }
+    }
+    map
+}
+
+fn split_pid_line(line: &str) -> Option<(u32, &str)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let sep = trimmed.find(char::is_whitespace)?;
+    let pid = trimmed[..sep].parse::<u32>().ok()?;
+    let rest = trimmed[sep..].trim_start();
+    if rest.is_empty() {
+        return None;
+    }
+    Some((pid, rest))
 }
 
 /// Parse `lsof -a -d cwd -Fn -p ...` output into a map from PID to working directory.
@@ -294,7 +341,7 @@ pub fn classify_process_args(args: &[&str]) -> Option<&'static str> {
 
     let exe = basename(args[index])?;
     if let Some(provider) = match_provider_name(exe) {
-        return if is_excluded_invocation(args.get(index + 1).copied()) {
+        return if has_excluded_subcommand(&args[index + 1..]) {
             None
         } else {
             Some(provider)
@@ -302,19 +349,36 @@ pub fn classify_process_args(args: &[&str]) -> Option<&'static str> {
     }
 
     if matches!(exe, "node" | "nodejs" | "bun" | "deno") {
-        let mut script_idx = index + 1;
-        while script_idx < args.len() && args[script_idx].starts_with('-') {
-            script_idx += 1;
-        }
-        let script = basename(args.get(script_idx)?)?;
+        let script_idx = find_runtime_script_index(args, index + 1)?;
+        let script = basename(args[script_idx])?;
         let provider = match_provider_name(script)?;
-        return if is_excluded_invocation(args.get(script_idx + 1).copied()) {
+        return if has_excluded_subcommand(&args[script_idx + 1..]) {
             None
         } else {
             Some(provider)
         };
     }
 
+    None
+}
+
+fn find_runtime_script_index(args: &[&str], start: usize) -> Option<usize> {
+    let mut idx = start;
+    while idx < args.len() {
+        let token = args[idx];
+        if RUNTIME_EVAL_FLAGS.contains(&token) {
+            return None;
+        }
+        if RUNTIME_VALUE_FLAGS.contains(&token) {
+            idx += 2;
+            continue;
+        }
+        if token.starts_with('-') {
+            idx += 1;
+            continue;
+        }
+        return Some(idx);
+    }
     None
 }
 
@@ -392,13 +456,14 @@ fn match_provider_name(name: &str) -> Option<&'static str> {
     }
 }
 
-fn is_excluded_invocation(first_arg: Option<&str>) -> bool {
-    first_arg.is_some_and(|arg| EXCLUDED_SUBCOMMANDS.contains(&arg))
+fn has_excluded_subcommand(rest: &[&str]) -> bool {
+    rest.iter().any(|arg| EXCLUDED_SUBCOMMANDS.contains(arg))
 }
 
 fn normalize_scope_key(path: &Path) -> String {
     let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let raw = resolved.to_string_lossy();
+    let scoped = detect_git_root(&resolved).unwrap_or(resolved);
+    let raw = scoped.to_string_lossy();
     let trimmed = raw.trim_end_matches('/');
     if trimmed.is_empty() {
         "/".into()

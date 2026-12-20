@@ -178,7 +178,8 @@ fn tui_pins_selection_by_id_scopes_cancel_and_restores_filter_on_esc() -> Result
     );
     assert!(state.banner.is_none());
 
-    // 3. Typing a draft filter and pressing Esc restores prior filter ("prod") cleanly.
+    // 3. Typing a draft filter, receiving daemon + radar refreshes mid-filter,
+    //    and pressing Esc still restores prior filter ("prod") AND selection (#3).
     handle_key(
         &mut state,
         KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
@@ -191,6 +192,13 @@ fn tui_pins_selection_by_id_scopes_cancel_and_restores_filter_on_esc() -> Result
             dummy_sock,
         );
     }
+    state.apply_status_json(&refreshed.to_string())?;
+    state.apply_radar(vec![RadarProcess {
+        pid: 8888,
+        provider: "claude".into(),
+        scope: PathBuf::from("/prod/unhooked"),
+        branch: Some("main".into()),
+    }]);
     assert!(state.filtered_sessions().is_empty());
     handle_key(
         &mut state,
@@ -385,5 +393,41 @@ fn unhooked_radar_rows_are_readonly_and_deduplicate_on_hook() -> Result<()> {
     assert_eq!(state.unhooked_processes().len(), 1);
     assert_eq!(state.unhooked_processes()[0].pid, 5353);
     assert_eq!(state.visible_rows().len(), 2);
+
+    // Exhaustive printable-ASCII key sweep on an unhooked row:
+    // never enters Rename mode and never dispatches a per-session control socket call
+    // (only global emergency `X` touches control.sock; `q` exits; `/` enters Filter).
+    let mut sweep = TuiState::new(None);
+    sweep.apply_radar(vec![RadarProcess {
+        pid: 7070,
+        provider: "codex".into(),
+        scope: PathBuf::from("/work/isolated"),
+        branch: Some("main".into()),
+    }]);
+    for byte in b' '..=b'~' {
+        let ch = byte as char;
+        if matches!(ch, 'q' | '/' | 'X') {
+            continue;
+        }
+        sweep.banner = None;
+        sweep.input_mode = InputMode::Normal;
+        assert!(!handle_key(
+            &mut sweep,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            dummy_sock
+        ));
+        assert_ne!(
+            sweep.input_mode,
+            InputMode::Rename,
+            "key `{ch}` must never enter Rename mode on an unhooked row"
+        );
+        assert!(
+            !sweep
+                .banner
+                .as_deref()
+                .is_some_and(|msg| msg.starts_with("error:")),
+            "key `{ch}` must never attempt a control.sock RPC on an unhooked row"
+        );
+    }
     Ok(())
 }

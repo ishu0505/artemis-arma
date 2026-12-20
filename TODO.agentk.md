@@ -73,14 +73,3 @@ From: user idea
 Refs: `src/main.rs`, `src/ipc.rs`, `src/service.rs`, `PLAN.agentk.md`
 
 Deferred high-priority follow-up after initial macOS/Fedora/Omarchy CLI validation. Add an interactive `artemis-arma ui` (or `tui`) terminal dashboard (e.g. `ratatui` + `crossterm`) backed by a JSON `status-json` / `history-json` control endpoint over `control.sock`. Show live sessions, git branches, active countdown bars, pending requests, rules and recent history, with single-key controls to switch modes (`native`/`whitelist`/`all`), adjust delay, cancel a pending countdown, rename sessions, and trigger emergency `off all`.
-
-## T-007: Add Phase-2 read-only OS process radar for idle agents in TUI
-
-Category: task
-Status: doing
-Priority: medium
-Added: 2026-12-21
-From: T-006
-Refs: `src/tui.rs`, `src/paths.rs`, `docs/decisions/D-008-terminal-dashboard.agentk.md`
-
-Phase-2 enhancement to `artemis-arma ui`: optionally run a lightweight, read-only OS process check (`lsof` on macOS, `/proc/<pid>/cwd` on Linux) for running `claude`, `codex`, and `agy` CLI processes that have not yet fired their first hook. Display them as gray, read-only "unhooked / waiting for first command" rows showing agent + folder + git branch, and automatically upgrade/deduplicate once the real hook auto-discovers `(provider, session_id, git_root)`. Never guess session IDs or allow enabling automation on unhooked rows.

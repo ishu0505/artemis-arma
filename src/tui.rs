@@ -106,10 +106,12 @@ pub struct TuiState {
     pub banner: Option<String>,
     pub sessions: Vec<SessionSnapshot>,
     pub radar_processes: Vec<RadarProcess>,
+    cached_unhooked: Vec<RadarProcess>,
     pub pending: Vec<PendingSnapshot>,
     pub rules: Vec<RuleSnapshot>,
     pub history: Vec<HistorySnapshot>,
     pub selected_row: Option<RowSelection>,
+    pub selected_row_before_filter: Option<RowSelection>,
     pub active_tab: Tab,
     pub filter: String,
     pub filter_before_edit: String,
@@ -126,10 +128,12 @@ impl TuiState {
             banner: None,
             sessions: Vec::new(),
             radar_processes: Vec::new(),
+            cached_unhooked: Vec::new(),
             pending: Vec::new(),
             rules: Vec::new(),
             history: Vec::new(),
             selected_row: None,
+            selected_row_before_filter: None,
             active_tab: Tab::Pending,
             filter: initial_filter.unwrap_or_default(),
             filter_before_edit: String::new(),
@@ -158,21 +162,14 @@ impl TuiState {
             .collect()
     }
 
-    /// Return deduplicated, filter-matched unhooked processes from the OS radar.
+    /// Return deduplicated, filter-matched unhooked processes without filesystem I/O.
     pub fn unhooked_processes(&self) -> Vec<&RadarProcess> {
-        let live_tracked: Vec<(&str, &str)> = self
-            .sessions
-            .iter()
-            .filter(|s| s.live)
-            .map(|s| (s.provider.as_str(), s.scope.as_str()))
-            .collect();
-        let deduped = deduplicate_radar(&self.radar_processes, &live_tracked);
         let needle = self.filter.trim().to_ascii_lowercase();
         if needle.is_empty() {
-            return deduped;
+            return self.cached_unhooked.iter().collect();
         }
-        deduped
-            .into_iter()
+        self.cached_unhooked
+            .iter()
             .filter(|p| {
                 p.scope.to_string_lossy().to_ascii_lowercase().contains(&needle)
                     || p.provider.to_ascii_lowercase().contains(&needle)
@@ -182,6 +179,19 @@ impl TuiState {
                         .is_some_and(|b| b.to_ascii_lowercase().contains(&needle))
             })
             .collect()
+    }
+
+    fn recompute_unhooked(&mut self) {
+        let live_tracked: Vec<(&str, &str)> = self
+            .sessions
+            .iter()
+            .filter(|s| s.live)
+            .map(|s| (s.provider.as_str(), s.scope.as_str()))
+            .collect();
+        self.cached_unhooked = deduplicate_radar(&self.radar_processes, &live_tracked)
+            .into_iter()
+            .cloned()
+            .collect();
     }
 
     /// Combined ordered table rows: tracked daemon sessions first, then read-only unhooked processes.
@@ -232,6 +242,9 @@ impl TuiState {
     }
 
     pub fn sync_selection(&mut self) {
+        if self.input_mode == InputMode::Filter {
+            return;
+        }
         self.selected_row = self
             .selected_visible_row()
             .as_ref()
@@ -252,6 +265,7 @@ impl TuiState {
     /// Replace the cached OS radar process list and preserve current row selection.
     pub fn apply_radar(&mut self, processes: Vec<RadarProcess>) {
         self.radar_processes = processes;
+        self.recompute_unhooked();
         self.sync_selection();
     }
 
@@ -273,6 +287,7 @@ impl TuiState {
             .map(|rows| rows.iter().filter_map(parse_pending).collect())
             .unwrap_or_default();
         self.daemon_online = true;
+        self.recompute_unhooked();
         self.sync_selection();
         Ok(())
     }
@@ -402,6 +417,7 @@ fn refresh(state: &mut TuiState, socket: &Path) {
             state.pending.clear();
             state.rules.clear();
             state.history.clear();
+            state.recompute_unhooked();
             state.sync_selection();
             state.banner = Some("daemon offline — start with `artemis-arma daemon`".into());
             return;
@@ -444,11 +460,13 @@ fn handle_filter_key(state: &mut TuiState, key: KeyEvent) -> bool {
     match key.code {
         KeyCode::Enter => {
             state.filter = state.input_buffer.clone();
+            state.selected_row_before_filter = None;
             state.input_mode = InputMode::Normal;
             state.sync_selection();
         }
         KeyCode::Esc => {
             state.filter = state.filter_before_edit.clone();
+            state.selected_row = state.selected_row_before_filter.take();
             state.input_buffer.clear();
             state.input_mode = InputMode::Normal;
             state.sync_selection();
@@ -512,6 +530,7 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
         KeyCode::Char('3') => state.active_tab = Tab::History,
         KeyCode::Char('/') => {
             state.filter_before_edit = state.filter.clone();
+            state.selected_row_before_filter = state.selected_row;
             state.input_buffer = state.filter.clone();
             state.input_mode = InputMode::Filter;
         }
