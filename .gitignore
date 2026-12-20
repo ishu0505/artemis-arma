@@ -1,0 +1,14 @@
+# Rust build outputs
+/target/
+
+# Local state and secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+/local-state/
+/runtime/
+*.log
+.DS_Store
+.agents/work/
