@@ -1,6 +1,6 @@
 # Artemis Arma
 
-Standalone, local user-controlled approval service for supported AI agent sessions. This repository currently contains research and a proposed design only.
+Standalone, local user-controlled approval service for supported AI agent sessions. This repository contains the research, agreed design and an initial Rust simulation of the approval service.
 
 ## Read first
 
@@ -9,6 +9,9 @@ Standalone, local user-controlled approval service for supported AI agent sessio
 | `README.md` | Goal, intended user experience and project status |
 | `PLAN.agentk.md` | Draft design, documented client capabilities, acceptance checks, uncertainties and planned PRs |
 | `TODO.agentk.md` | Ordered work items |
+| `docs/service-core.agentk.md` | Current implementation, commands and limits |
+| `src/` | Rust service core and simulation controller |
+| `tests/` | State-machine and persistence integration tests |
 
 ## First session
 
@@ -45,6 +48,7 @@ wording when available.
 
 ```sh
 sh .agents/kit/check.sh
+cargo test
 ```
 
 ## Docs
