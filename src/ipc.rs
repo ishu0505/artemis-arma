@@ -1,11 +1,11 @@
 use crate::{
     Result,
     model::{Eligibility, Moment, Request, SessionKey},
-    paths::detect_git_branch,
+    paths::{detect_git_branch, detect_git_root},
     service::{Resolution, Service, Submission},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, DirBuilder, File, OpenOptions, Permissions},
     io::{self, Read, Write},
     os::unix::{
@@ -68,6 +68,7 @@ pub struct IpcServer {
     socket_path: PathBuf,
     socket_identity: (u64, u64),
     capabilities: HashMap<i64, Capability>,
+    revoked_discovery: HashSet<i64>,
     discovery_token: Option<String>,
     clients: Vec<Client>,
 }
@@ -105,6 +106,7 @@ impl IpcServer {
             socket_path,
             socket_identity: (metadata.dev(), metadata.ino()),
             capabilities: HashMap::new(),
+            revoked_discovery: HashSet::new(),
             discovery_token: None,
             clients: Vec::new(),
         };
@@ -125,6 +127,7 @@ impl IpcServer {
     pub fn issue_token(&mut self, service: &Service, id: i64, now: Moment) -> Result<String> {
         let generation = service.live_generation(id, now)?;
         let token = generate_token()?;
+        self.revoked_discovery.remove(&id);
         self.capabilities.insert(
             id,
             Capability {
@@ -164,6 +167,7 @@ impl IpcServer {
 
     pub fn revoke_token(&mut self, id: i64) {
         self.capabilities.remove(&id);
+        self.revoked_discovery.insert(id);
     }
 
     /// Provision a daemon-lifetime private capability file for automatic session discovery.
@@ -197,7 +201,8 @@ impl IpcServer {
 
     fn authorized(&self, service: &Service, auth: &Authorized, now: Moment) -> bool {
         if auth.discovery {
-            return self.matches_discovery(&auth.token)
+            return !self.revoked_discovery.contains(&auth.session_id)
+                && self.matches_discovery(&auth.token)
                 && service.live_generation(auth.session_id, now).is_ok();
         }
         let Some(capability) = self.capabilities.get(&auth.session_id) else {
@@ -357,12 +362,36 @@ impl IpcServer {
         if request_fields.len() != 7 {
             return Err("invalid request fields".into());
         }
-        let cwd = PathBuf::from(request_fields[6]);
-        let key = SessionKey::new(provider, provider_id, cwd)?;
-        let session_id = service.register(&key, now)?;
-        if let Some(branch) = detect_git_branch(&key.scope) {
-            let _ = service.metadata(session_id, "branch", Some(&branch));
-        }
+        let canonical_cwd = PathBuf::from(request_fields[6]).canonicalize()?;
+        let existing_live = service
+            .status(now)?
+            .into_iter()
+            .filter(|row| {
+                row.live
+                    && row.session.key.provider == *provider
+                    && row.session.key.provider_id == *provider_id
+                    && canonical_cwd.starts_with(&row.session.key.scope)
+            })
+            .max_by_key(|row| row.session.key.scope.as_os_str().len())
+            .map(|row| row.session.id);
+
+        let session_id = match existing_live {
+            Some(id) => {
+                if self.revoked_discovery.contains(&id) {
+                    return Err("capability revoked".into());
+                }
+                id
+            }
+            None => {
+                let scope = detect_git_root(&canonical_cwd).unwrap_or_else(|| canonical_cwd.clone());
+                let key = SessionKey::new(provider, provider_id, scope)?;
+                let id = service.register(&key, now)?;
+                if let Some(branch) = detect_git_branch(&key.scope) {
+                    let _ = service.metadata(id, "branch", Some(&branch));
+                }
+                id
+            }
+        };
         let auth = Authorized {
             session_id,
             token: token.into(),
@@ -709,13 +738,18 @@ pub fn control_reply(stream: &mut UnixStream, body: &str) {
     let _ = stream.write_all(body.as_bytes());
 }
 
-/// Send one controller command to the running daemon and return its output.
-pub fn control_request(socket: &Path, command: &str) -> Result<String> {
-    if command.is_empty()
-        || command.len() + 1 > MAX_FRAME_BYTES
-        || command.chars().any(char::is_control)
+/// Send one controller command (tab-delimited arguments) to the running daemon.
+pub fn control_request_args(socket: &Path, args: &[String]) -> Result<String> {
+    if args.is_empty()
+        || args
+            .iter()
+            .any(|arg| arg.chars().any(char::is_control))
     {
         return Err("invalid control command".into());
+    }
+    let frame = format!("{}\n", args.join("\t"));
+    if frame.len() > MAX_FRAME_BYTES {
+        return Err("control command exceeds frame limit".into());
     }
     let mut stream = UnixStream::connect(socket).map_err(|_| {
         format!(
@@ -725,10 +759,16 @@ pub fn control_request(socket: &Path, command: &str) -> Result<String> {
     })?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(READ_TIMEOUT))?;
-    stream.write_all(format!("{command}\n").as_bytes())?;
+    stream.write_all(frame.as_bytes())?;
     let mut response = String::new();
     stream
         .take(MAX_CONTROL_RESPONSE_BYTES as u64)
         .read_to_string(&mut response)?;
     Ok(response)
+}
+
+/// Send one whitespace-delimited controller command to the running daemon.
+pub fn control_request(socket: &Path, command: &str) -> Result<String> {
+    let args: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
+    control_request_args(socket, &args)
 }

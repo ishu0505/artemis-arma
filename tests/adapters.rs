@@ -73,6 +73,13 @@ fn command_arguments_are_not_retained_and_ambiguous_calls_fall_back() -> Result<
         "npm run test",
         "/tmp/git status",
         "unknown-executable action",
+        "git rebase --exec=sh HEAD",
+        "git fetch --upload-pack=sh origin",
+        "rg --pre=sh secret /etc/hosts",
+        "rm -rf /",
+        "git push --force origin main",
+        "cat /etc/passwd",
+        "ls ../outside",
     ] {
         let decoded = decode_hook("codex", &serde_json::to_vec(&event("codex", command))?)?;
         assert_eq!(

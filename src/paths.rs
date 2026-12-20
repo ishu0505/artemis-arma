@@ -105,6 +105,19 @@ impl UserPaths {
     }
 }
 
+/// Detect the git worktree root directory for a path, if inside a git repository.
+pub fn detect_git_root(dir: &Path) -> Option<PathBuf> {
+    let mut current = Some(dir);
+    while let Some(candidate) = current {
+        let dot_git = candidate.join(".git");
+        if dot_git.is_dir() || dot_git.is_file() {
+            return candidate.canonicalize().ok();
+        }
+        current = candidate.parent();
+    }
+    None
+}
+
 /// Detect the current git branch for a directory without spawning git.
 pub fn detect_git_branch(dir: &Path) -> Option<String> {
     let mut current = Some(dir);

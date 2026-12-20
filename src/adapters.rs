@@ -149,7 +149,8 @@ fn classify_shell(command: Option<&str>) -> (Option<String>, Option<String>, Eli
     let Some(executable) = words.next() else {
         return (None, None, Eligibility::Uncertain);
     };
-    let subcommand = words.next();
+    let rest_words: Vec<&str> = words.collect();
+    let subcommand = rest_words.first().copied();
     let operations: &[&str] = match executable {
         "git" => &[
             "status",
@@ -211,13 +212,61 @@ fn classify_shell(command: Option<&str>) -> (Option<String>, Option<String>, Eli
     } else {
         return (Some(executable.into()), None, Eligibility::Uncertain);
     };
-    // Build scripts, package hooks, and command wrappers can invoke other operations.
-    let eligibility = if matches!(executable, "cargo" | "npm" | "pip" | "uv") {
-        Eligibility::Uncertain
-    } else {
+    let has_unsafe_arg = rest_words.iter().any(|arg| is_unsafe_shell_arg(arg));
+    // Only conservative read-only operations without command-execution or out-of-scope flags are eligible.
+    let safe_operation = matches!(
+        operation.as_str(),
+        "git:status"
+            | "git:diff"
+            | "git:log"
+            | "git:show"
+            | "git:branch"
+            | "git:rev-parse"
+            | "git:remote"
+            | "git:tag"
+            | "git:version"
+            | "git:help"
+            | "printf"
+            | "echo"
+            | "pwd"
+            | "ls"
+            | "cat"
+            | "head"
+            | "tail"
+            | "rg"
+            | "grep"
+            | "wc"
+            | "stat"
+            | "sort"
+            | "uniq"
+            | "date"
+    );
+    let eligibility = if safe_operation && !has_unsafe_arg {
         Eligibility::Eligible
+    } else {
+        Eligibility::Uncertain
     };
     (Some(executable.into()), Some(operation), eligibility)
+}
+
+fn is_unsafe_shell_arg(arg: &str) -> bool {
+    if arg.starts_with('/') || arg == ".." || arg.contains("/../") || arg.starts_with("../") || arg.ends_with("/..") {
+        return true;
+    }
+    matches!(
+        arg,
+        "-c" | "-C" | "-x" | "-o" | "--exec" | "--upload-pack" | "--receive-pack" | "--pre"
+            | "--ext-diff" | "--output" | "--config" | "--git-dir" | "--work-tree"
+    ) || arg.starts_with("--exec=")
+        || arg.starts_with("--upload-pack=")
+        || arg.starts_with("--receive-pack=")
+        || arg.starts_with("--pre=")
+        || arg.starts_with("--output=")
+        || arg.starts_with("--config=")
+        || arg.starts_with("--git-dir=")
+        || arg.starts_with("--work-tree=")
+        || arg.starts_with("-c")
+        || arg.starts_with("-C")
 }
 
 /// Emit only the documented one-request approval shape or the native fallback.

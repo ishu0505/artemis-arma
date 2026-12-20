@@ -340,3 +340,60 @@ fn simple_profile_uses_exact_provider_identity_and_private_capability_files() ->
     fs::remove_file(path)?;
     fixture.cleanup()
 }
+
+#[test]
+fn discovery_reuses_parent_session_in_subdirectory_and_honors_revoke() -> Result<()> {
+    let mut fixture = Fixture::new_profile(true)?;
+    let cap_path = fixture.directory.join("hook.cap");
+    fixture.server.issue_discovery_file(&cap_path)?;
+    let token = read_capability(&cap_path)?;
+
+    let repo_root = root();
+    let subdir = repo_root.join("src");
+
+    // 1. First discovery hook registers session in Native mode.
+    let first = fixture.connect(
+        0,
+        &token,
+        &format!(
+            "hook\tclaude\tsubdir-sess\treq-1\tBash\tshell\tgit\tgit:status\teligible\t{}",
+            repo_root.display()
+        ),
+    )?;
+    fixture.poll(0)?;
+    assert_eq!(reply(first)?, "FALLBACK\tnative-mode\n");
+    assert_eq!(fixture.service.status(fixture.now)?.len(), 1);
+    let sid = fixture.service.status(fixture.now)?[0].session.id;
+
+    // 2. Enable Approve-all on session 1, then send a discovery hook from a subdirectory.
+    fixture.service.set_mode(sid, Mode::All, 5, fixture.now)?;
+    let from_subdir = fixture.connect(
+        0,
+        &token,
+        &format!(
+            "hook\tclaude\tsubdir-sess\treq-2\tBash\tshell\tgit\tgit:status\teligible\t{}",
+            subdir.display()
+        ),
+    )?;
+    fixture.poll(0)?;
+    fixture.poll(5)?;
+    assert_eq!(reply(from_subdir)?, "APPROVAL\tapprove-all\n");
+    assert_eq!(fixture.service.status(fixture.now)?.len(), 1);
+
+    // 3. Revoking session token cancels waiting discovery hook.
+    let waiting = fixture.connect(
+        0,
+        &token,
+        &format!(
+            "hook\tclaude\tsubdir-sess\treq-3\tBash\tshell\tgit\tgit:status\teligible\t{}",
+            subdir.display()
+        ),
+    )?;
+    fixture.poll(6)?;
+    fixture.server.revoke_token(sid);
+    fixture.poll(12)?;
+    assert_eq!(reply(waiting)?, "FALLBACK\tcapability-revoked\n");
+
+    fs::remove_file(cap_path)?;
+    fixture.cleanup()
+}

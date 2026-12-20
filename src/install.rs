@@ -103,10 +103,27 @@ pub fn install(paths: &UserPaths, options: &InstallOptions) -> Result<Vec<String
         }
     }
 
+    let mut merged_providers = read_manifest(&paths.manifest_path())
+        .and_then(|value| value.get("providers").cloned())
+        .and_then(|value| value.as_array().cloned())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for provider in &options.providers {
+        if !merged_providers.contains(provider) {
+            merged_providers.push(provider.clone());
+        }
+    }
+
     let manifest = json!({
         "profile": "simple",
         "binary": installed_binary.to_string_lossy(),
-        "providers": options.providers,
+        "providers": merged_providers,
         "service": service_record,
     });
     write_json_pretty(&paths.manifest_path(), &manifest)?;
@@ -121,18 +138,8 @@ pub fn install(paths: &UserPaths, options: &InstallOptions) -> Result<Vec<String
 pub fn uninstall(paths: &UserPaths, options: &UninstallOptions) -> Result<Vec<String>> {
     let mut notes = Vec::new();
     let manifest = read_manifest(&paths.manifest_path());
-    let providers = manifest
-        .as_ref()
-        .and_then(|value| value.get("providers"))
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_else(|| vec!["claude".into(), "codex".into(), "agy".into()]);
+    // Always scan all known providers so incremental installs never leak dangling hooks.
+    let providers = vec!["claude".to_owned(), "codex".to_owned(), "agy".to_owned()];
 
     if options.dry_run {
         notes.push("[dry-run] send `off all` and `stop` to daemon if running".into());
@@ -157,9 +164,6 @@ pub fn uninstall(paths: &UserPaths, options: &UninstallOptions) -> Result<Vec<St
     let control_sock = paths.control_socket();
     if control_sock.exists() {
         let _ = control_request(&control_sock, "off all");
-        if control_request(&control_sock, "stop").is_ok() {
-            notes.push("running daemon stopped and switched to Native".into());
-        }
     }
 
     let unit_path = service_unit_path(paths);
@@ -184,6 +188,10 @@ pub fn uninstall(paths: &UserPaths, options: &UninstallOptions) -> Result<Vec<St
             fs::remove_file(&unit_path)?;
             notes.push(format!("service unit removed: {}", unit_path.display()));
         }
+    }
+
+    if control_sock.exists() && control_request(&control_sock, "stop").is_ok() {
+        notes.push("running daemon stopped and switched to Native".into());
     }
 
     for provider in &providers {
@@ -244,7 +252,7 @@ pub fn uninstall(paths: &UserPaths, options: &UninstallOptions) -> Result<Vec<St
 
 /// Wire only the Artemis hook entry for one provider, preserving all existing hooks and settings.
 pub fn wire_provider_hook(provider: &str, config_path: &Path, binary: &Path) -> Result<()> {
-    let command = format!("{} hook {provider}", binary.display());
+    let command = format!("{} hook {provider}", shell_quote(&binary.to_string_lossy()));
     if let Some(parent) = config_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -253,7 +261,7 @@ pub fn wire_provider_hook(provider: &str, config_path: &Path, binary: &Path) -> 
         "claude" | "codex" => {
             let hooks = ensure_object(&mut root, "hooks")?;
             let entries = ensure_array(hooks, "PermissionRequest")?;
-            entries.retain(|entry| !is_artemis_permission_entry(entry, provider));
+            prune_artemis_permission_entries(entries, provider);
             entries.push(json!({
                 "matcher": "Bash",
                 "hooks": [
@@ -306,9 +314,7 @@ pub fn unwire_provider_hook(provider: &str, config_path: &Path) -> Result<bool> 
             else {
                 return Ok(false);
             };
-            let before = entries.len();
-            entries.retain(|entry| !is_artemis_permission_entry(entry, provider));
-            entries.len() != before
+            prune_artemis_permission_entries(entries, provider)
         }
         "agy" => root.remove(AGY_HOOK_KEY).is_some(),
         _ => return Err(format!("unsupported provider: {provider}").into()),
@@ -321,6 +327,8 @@ pub fn unwire_provider_hook(provider: &str, config_path: &Path) -> Result<bool> 
 
 pub fn render_launchd_plist(binary: &Path, data_dir: &Path) -> String {
     let log_path = data_dir.join("daemon.log");
+    let escaped_bin = xml_escape(&binary.to_string_lossy());
+    let escaped_log = xml_escape(&log_path.to_string_lossy());
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
@@ -330,27 +338,28 @@ pub fn render_launchd_plist(binary: &Path, data_dir: &Path) -> String {
   <string>{LAUNCHD_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>{}</string>
+    <string>{escaped_bin}</string>
     <string>daemon</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <key>StandardOutPath</key>
-  <string>{}</string>
+  <string>{escaped_log}</string>
   <key>StandardErrorPath</key>
-  <string>{}</string>
+  <string>{escaped_log}</string>
 </dict>
 </plist>
-",
-        binary.display(),
-        log_path.display(),
-        log_path.display()
+"
     )
 }
 
 pub fn render_systemd_unit(binary: &Path) -> String {
+    let escaped = systemd_quote(&binary.to_string_lossy());
     format!(
         "[Unit]
 Description=Artemis Arma local approval service
@@ -358,14 +367,13 @@ After=default.target
 
 [Service]
 Type=simple
-ExecStart={} daemon
+ExecStart={escaped} daemon
 Restart=on-failure
 RestartSec=2
 
 [Install]
 WantedBy=default.target
-",
-        binary.display()
+"
     )
 }
 
@@ -495,18 +503,63 @@ fn install_binary(source: &Path, target: &Path) -> Result<PathBuf> {
     Ok(target.canonicalize()?)
 }
 
-fn is_artemis_permission_entry(entry: &Value, provider: &str) -> bool {
-    let suffix = format!("artemis-arma hook {provider}");
-    entry
-        .get("hooks")
-        .and_then(Value::as_array)
-        .is_some_and(|hooks| {
-            hooks.iter().any(|hook| {
-                hook.get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|cmd| cmd.ends_with(&suffix) || cmd.contains(&suffix))
-            })
-        })
+fn prune_artemis_permission_entries(entries: &mut Vec<Value>, provider: &str) -> bool {
+    let mut changed = false;
+    entries.retain_mut(|entry| {
+        let Some(hooks) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before = hooks.len();
+        hooks.retain(|hook| {
+            !hook
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|cmd| is_artemis_hook_command(cmd, provider))
+        });
+        if hooks.len() != before {
+            changed = true;
+        }
+        !hooks.is_empty()
+    });
+    changed
+}
+
+fn is_artemis_hook_command(command: &str, provider: &str) -> bool {
+    let trimmed = command.trim();
+    let suffix = format!(" hook {provider}");
+    let Some(prefix) = trimmed.strip_suffix(&suffix) else {
+        return false;
+    };
+    let unquoted = prefix
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .unwrap_or(prefix);
+    unquoted == "artemis-arma" || unquoted.ends_with("/artemis-arma")
+}
+
+fn shell_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b':'))
+    {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn systemd_quote(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
 }
 
 fn read_json_object(path: &Path) -> Result<Map<String, Value>> {
@@ -545,9 +598,13 @@ fn ensure_array<'a>(map: &'a mut Map<String, Value>, key: &str) -> Result<&'a mu
 fn write_json_pretty(path: &Path, value: &Value) -> Result<()> {
     let mut text = serde_json::to_string_pretty(value)?;
     text.push('\n');
-    let staged = path.with_extension("json.tmp");
+    let target = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)?,
+        _ => path.to_path_buf(),
+    };
+    let staged = target.with_extension("json.tmp");
     fs::write(&staged, text)?;
-    fs::rename(&staged, path)?;
+    fs::rename(&staged, &target)?;
     Ok(())
 }
 

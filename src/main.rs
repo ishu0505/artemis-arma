@@ -4,7 +4,7 @@ use artemis_arma::{
     install::{InstallOptions, UninstallOptions, install, uninstall},
     ipc::{
         ControlServer, IpcServer, TransportProfile, adapter_request, control_reply,
-        control_request, read_capability, remove_stale_socket,
+        control_request, control_request_args, read_capability, remove_stale_socket,
     },
     model::{Effect, Eligibility, Mode, Moment, ProviderOutcome, Request, Rule, SessionKey},
     paths::UserPaths,
@@ -15,10 +15,32 @@ use std::{
     io::{self, BufRead, Read, Write},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
+
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_termination_signal(_sig: i32) {
+    STOP_REQUESTED.store(true, Ordering::Relaxed);
+}
+
+fn install_signal_handlers() {
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    STOP_REQUESTED.store(false, Ordering::Relaxed);
+    unsafe {
+        signal(SIGINT, handle_termination_signal);
+        signal(SIGTERM, handle_termination_signal);
+    }
+}
 
 const USAGE: &str = "Usage:
   artemis-arma daemon
@@ -91,7 +113,7 @@ fn run() -> Result<()> {
             let paths = UserPaths::resolve()?;
             let mut full = vec![command];
             full.extend(args);
-            let response = control_request(&paths.control_socket(), &full.join(" "))?;
+            let response = control_request_args(&paths.control_socket(), &full)?;
             print!("{response}");
             if response.starts_with("error:") {
                 std::process::exit(1);
@@ -123,6 +145,7 @@ fn run_daemon(mut args: impl Iterator<Item = String>) -> Result<()> {
     let mut ipc = IpcServer::bind_simple(&paths.runtime_dir)?;
     ipc.issue_discovery_file(&paths.hook_capability_file())?;
     let mut control = ControlServer::bind(&paths.runtime_dir)?;
+    install_signal_handlers();
 
     eprintln!(
         "artemis daemon started (profile=simple db={} agent={} control={})",
@@ -132,18 +155,22 @@ fn run_daemon(mut args: impl Iterator<Item = String>) -> Result<()> {
     );
 
     let mut running = true;
-    while running {
+    while running && !STOP_REQUESTED.load(Ordering::Relaxed) {
         let now = Moment::now()?;
         for (mut stream, line) in control.poll_commands(now)? {
-            let trimmed = line.trim();
-            if trimmed == "stop" {
+            let parts: Vec<&str> = if line.contains('\t') {
+                line.split('\t').collect()
+            } else {
+                line.split_whitespace().collect()
+            };
+            if parts.first().copied() == Some("stop") {
                 control_reply(&mut stream, "artemis daemon stopping\n");
                 running = false;
                 break;
             }
             let mut buffer = Vec::new();
             let mut wrapped = Some(ipc);
-            let result = execute(&mut service, &mut wrapped, trimmed, now, &mut buffer);
+            let result = execute_args(&mut service, &mut wrapped, &parts, now, &mut buffer);
             ipc = wrapped.expect("ipc server present");
             match result {
                 Ok(()) => control_reply(&mut stream, &String::from_utf8_lossy(&buffer)),
@@ -487,7 +514,18 @@ fn execute(
     now: Moment,
     out: &mut impl Write,
 ) -> Result<()> {
-    let mut parts = line.split_whitespace();
+    let args: Vec<&str> = line.split_whitespace().collect();
+    execute_args(service, ipc, &args, now, out)
+}
+
+fn execute_args(
+    service: &mut Service,
+    ipc: &mut Option<IpcServer>,
+    args: &[&str],
+    now: Moment,
+    out: &mut impl Write,
+) -> Result<()> {
+    let mut parts = args.iter().copied();
     let Some(command) = parts.next() else {
         return Ok(());
     };

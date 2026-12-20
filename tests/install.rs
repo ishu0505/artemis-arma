@@ -146,8 +146,87 @@ fn service_unit_generators_render_macos_and_linux_units() {
     assert!(plist.contains("<string>daemon</string>"));
 
     let unit = render_systemd_unit(&bin);
-    assert!(unit.contains("ExecStart=/home/user/.local/bin/artemis-arma daemon"));
+    assert!(unit.contains("ExecStart=\"/home/user/.local/bin/artemis-arma\" daemon"));
     assert!(unit.contains("WantedBy=default.target"));
+
+    // Verify XML escaping, KeepAlive SuccessfulExit=false, and quoting for paths with spaces & ampersands.
+    let tricky_bin = PathBuf::from("/Users/Jane & Doe/.local/bin/artemis-arma");
+    let tricky_data = PathBuf::from("/Users/Jane & Doe/.local/share/artemis-arma");
+    let tricky_plist = render_launchd_plist(&tricky_bin, &tricky_data);
+    assert!(tricky_plist.contains("Jane &amp; Doe"));
+    assert!(tricky_plist.contains("<key>SuccessfulExit</key>"));
+    let tricky_unit = render_systemd_unit(&tricky_bin);
+    assert!(tricky_unit.contains("ExecStart=\"/Users/Jane & Doe/.local/bin/artemis-arma\" daemon"));
+}
+
+#[test]
+fn unwire_preserves_colocated_hooks_and_incremental_installs_clean_up() -> Result<()> {
+    let root = temp_dir("install-edge")?;
+    let paths = UserPaths::from_root(root.clone());
+    let fake_bin = root.join("artemis-source");
+    fs::write(&fake_bin, b"#!/bin/sh\n")?;
+
+    // Incremental install: claude first, then codex.
+    install(
+        &paths,
+        &InstallOptions {
+            providers: vec!["claude".into()],
+            install_service: false,
+            dry_run: false,
+            source_binary: Some(fake_bin.clone()),
+        },
+    )?;
+    install(
+        &paths,
+        &InstallOptions {
+            providers: vec!["codex".into()],
+            install_service: false,
+            dry_run: false,
+            source_binary: Some(fake_bin),
+        },
+    )?;
+
+    // Co-locate a user hook inside the same PermissionRequest entry as Artemis.
+    let mut claude_json: Value = serde_json::from_str(&fs::read_to_string(paths.claude_settings())?)?;
+    claude_json["hooks"]["PermissionRequest"][0]["hooks"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            json!({"type": "command", "command": "/usr/local/bin/user-audit-hook"}),
+        );
+    fs::write(
+        paths.claude_settings(),
+        serde_json::to_string_pretty(&claude_json)?,
+    )?;
+
+    uninstall(
+        &paths,
+        &UninstallOptions {
+            keep_config: false,
+            remove_data: false,
+            dry_run: false,
+        },
+    )?;
+
+    // Both claude and codex Artemis hooks removed, and co-located user hook preserved!
+    let claude_after: Value = serde_json::from_str(&fs::read_to_string(paths.claude_settings())?)?;
+    let claude_hooks = claude_after["hooks"]["PermissionRequest"][0]["hooks"]
+        .as_array()
+        .unwrap();
+    assert_eq!(claude_hooks.len(), 1);
+    assert_eq!(claude_hooks[0]["command"], "/usr/local/bin/user-audit-hook");
+
+    let codex_after: Value = serde_json::from_str(&fs::read_to_string(paths.codex_hooks())?)?;
+    assert!(
+        codex_after["hooks"]["PermissionRequest"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    fs::remove_dir_all(root)?;
+    Ok(())
 }
 
 #[test]
@@ -272,9 +351,22 @@ fn daemon_auto_discovers_sessions_and_handles_remote_cli_controls() -> Result<()
     run_cli(&["off", "all"])?;
     assert_eq!(run_hook("codex", &codex_event)?, json!({}));
 
-    // 5. Stop daemon cleanly and verify sockets/cap removed.
-    let stopped = run_cli(&["stop"])?;
-    assert!(stopped.contains("stopping"));
+    // 5. Register a path containing consecutive spaces via remote CLI.
+    let spaced_dir = root.join("my  spaced  dir");
+    fs::create_dir_all(&spaced_dir)?;
+    let reg = run_cli(&[
+        "register",
+        "claude",
+        "spaced-sess",
+        spaced_dir.to_str().unwrap(),
+    ])?;
+    assert!(reg.contains("session "));
+
+    // 6. Stop daemon via SIGTERM and verify clean exit + sockets/cap removed.
+    let kill_status = Command::new("kill")
+        .args(["-TERM", &daemon.id().to_string()])
+        .status()?;
+    assert!(kill_status.success());
     let exit = daemon.wait()?;
     assert!(exit.success());
     assert!(!control_sock.exists());
