@@ -1,0 +1,631 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- explain-d-in page skeleton (agent_dev_kit). Copy it, then replace every
+     FILL comment and placeholder. Keep the CSS and script unchanged: they
+     render the Before/After diff simulator, Honey Badger edge-case switches,
+     bidirectional hunk links, UI toggles, and the clickable quiz. -->
+<title>FILL: short title of the change</title>
+<style>
+:root {
+  --bg: #f8f7f4; --surface: #ffffff; --surface-2: #f1f3f6; --text: #1c2026; --muted: #59636e;
+  --line: #d6dce3; --accent: #0969da; --accent-soft: #e6f1fe;
+  --good: #1a7f37; --good-soft: #e6f6ec; --bad: #cf222e; --bad-soft: #ffebe9;
+  --warn: #9a6700; --warn-soft: #fff5d6; --code-bg: #f3f4f6;
+  --easy: #1a7f37; --medium: #9a6700; --hard: #cf222e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1318; --surface: #171c23; --surface-2: #1f2630; --text: #e6edf3; --muted: #9198a1;
+    --line: #2d3540; --accent: #58a6ff; --accent-soft: #132740;
+    --good: #3fb950; --good-soft: #122919; --bad: #ff7b72; --bad-soft: #311618;
+    --warn: #d29922; --warn-soft: #2e2310; --code-bg: #1c222b;
+    --easy: #3fb950; --medium: #d29922; --hard: #ff7b72;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1318; --surface: #171c23; --surface-2: #1f2630; --text: #e6edf3; --muted: #9198a1;
+  --line: #2d3540; --accent: #58a6ff; --accent-soft: #132740;
+  --good: #3fb950; --good-soft: #122919; --bad: #ff7b72; --bad-soft: #311618;
+  --warn: #d29922; --warn-soft: #2e2310; --code-bg: #1c222b;
+  --easy: #3fb950; --medium: #d29922; --hard: #ff7b72;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.58 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 26px 18px 80px; }
+h1 { font-size: 1.75rem; line-height: 1.25; margin: 0 0 6px; }
+h2 { font-size: 1.32rem; margin: 42px 0 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+h3 { font-size: 1.05rem; margin: 22px 0 8px; }
+.topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: .88rem; color: var(--muted); }
+.meta { color: var(--muted); font-size: .9rem; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+nav.toc { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 18px; margin: 20px 0; max-width: 560px; }
+nav.toc ol { margin: 6px 0 0; padding-left: 20px; }
+code { font: .88em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+pre { white-space: pre; overflow-x: auto; background: var(--code-bg); border: 1px solid var(--line);
+  border-radius: 8px; padding: 11px 13px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+pre code { background: none; padding: 0; }
+pre .add { background: var(--good-soft); color: var(--good); display: block; }
+pre .del { background: var(--bad-soft); color: var(--bad); display: block; }
+.callout { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: 10px 14px; border-radius: 0 8px 8px 0; margin: 14px 0; }
+.callout.warn { border-color: var(--warn); background: var(--warn-soft); }
+.callout strong:first-child { display: block; margin-bottom: 2px; }
+.skip { color: var(--muted); font-size: .9rem; font-style: italic; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; margin: 14px 0; }
+button { font: inherit; font-size: .88rem; cursor: pointer; border: 1px solid var(--line); background: var(--surface);
+  color: var(--text); border-radius: 8px; padding: 5px 11px; }
+button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.badger[aria-pressed="true"] { background: var(--bad); border-color: var(--bad); color: #fff; }
+button:disabled { opacity: .42; cursor: default; }
+.controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
+.badger-bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding-top: 8px; margin-top: 8px; border-top: 1px dashed var(--line); }
+.badger-tag { font-size: .8rem; font-weight: 700; color: var(--warn); }
+.workbench { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(280px, .95fr); gap: 14px; align-items: start; }
+@media (max-width: 860px) { .workbench { grid-template-columns: 1fr; } }
+.split-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+@media (max-width: 720px) { .split-compare { grid-template-columns: 1fr; } }
+.diagram { overflow-x: auto; }
+.diagram svg { width: 100%; height: auto; display: block; margin: 0 auto; }
+.diagram svg text { fill: var(--text); font: 12.5px system-ui, sans-serif; }
+.diagram svg .box { fill: var(--surface); stroke: var(--line); }
+.diagram svg .hot { fill: var(--accent-soft); stroke: var(--accent); }
+.diagram svg .arrow { stroke: var(--muted); fill: none; marker-end: url(#arrowhead); }
+.lane-bg { fill: var(--surface-2); stroke: var(--line); }
+.lane-label { fill: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.edge { stroke: var(--line); stroke-width: 2; fill: none; }
+.edge.added { stroke: var(--good); }
+.edge.modified { stroke: var(--accent); }
+.edge.removed { stroke: var(--bad); stroke-dasharray: 5 4; opacity: .55; }
+.edge.active { stroke-width: 3; stroke: var(--accent); opacity: 1; }
+.edge.active.chaos { stroke: var(--bad); }
+.node-g rect { fill: var(--surface); stroke: var(--line); stroke-width: 1.6; }
+.node-g.added rect { stroke: var(--good); background: var(--good-soft); }
+.node-g.modified rect { stroke: var(--warn); }
+.node-g.removed rect { stroke: var(--bad); stroke-dasharray: 5 3; opacity: .55; }
+.node-g.hot rect { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2.5; opacity: 1; }
+.node-g.hot.chaos rect { fill: var(--bad-soft); stroke: var(--bad); }
+.diff-tag { font-size: 9.8px; font-weight: 700; }
+.diff-tag.added { fill: var(--good); }
+.diff-tag.modified { fill: var(--warn); }
+.diff-tag.removed { fill: var(--bad); }
+.packet-dot { fill: var(--accent); filter: drop-shadow(0 0 5px var(--accent)); }
+.packet-dot.chaos { fill: var(--bad); filter: drop-shadow(0 0 5px var(--bad)); }
+.packet-pill rect { fill: var(--surface); stroke: var(--accent); stroke-width: 1.5; }
+.packet-pill.chaos rect { stroke: var(--bad); }
+.packet-pill text { font-size: 11px; font-weight: 600; }
+.state-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.state-pill { background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; font-size: .82rem; }
+.state-pill.changed { background: var(--good-soft); border-color: var(--good); }
+.state-pill.chaos { background: var(--bad-soft); border-color: var(--bad); }
+.bubbles { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.bubble { border: 1px solid var(--line); background: var(--accent-soft); border-radius: 8px; padding: 6px 10px; font-size: .85rem; cursor: pointer; text-align: left; }
+.bubble.gotcha, .bubble.chaos { background: var(--warn-soft); border-color: var(--warn); }
+.bubble .proof { display: none; margin-top: 4px; color: var(--muted); font-size: .8rem; }
+.bubble.open .proof { display: block; }
+.hunk { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 12px 14px; margin: 14px 0; transition: box-shadow .25s, border-color .25s; }
+.hunk.flash { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.hunk-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.hunk-head h3 { margin: 0; }
+.step { display: none; }
+.step.on { display: block; }
+.progress { color: var(--muted); font-size: .88rem; }
+.q { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 14px 0; }
+.q .level { font-size: .76rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.q .level.easy { color: var(--easy); } .q .level.medium { color: var(--medium); } .q .level.hard { color: var(--hard); }
+.q .ask { margin: 4px 0 10px; font-weight: 600; }
+.q button.opt { display: block; width: 100%; text-align: left; margin: 5px 0; padding: 7px 11px; }
+.q button.opt.right { border-color: var(--good); background: var(--good-soft); color: var(--text); }
+.q button.opt.wrong { border-color: var(--bad); background: var(--bad-soft); color: var(--text); }
+.q .why { display: none; margin-top: 9px; font-size: .92rem; }
+.q.done .why { display: block; }
+#score { position: sticky; bottom: 12px; text-align: center; margin-top: 20px; }
+#score span { background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; font-size: .9rem; }
+.muted { color: var(--muted); font-size: .88rem; }
+</style>
+</head>
+<body>
+<main>
+<div class="topbar">
+  <span>⚡ <strong>Diff in Action</strong> · interactive change simulator (<code>explain-d-in</code>)</span>
+  <button type="button" id="theme-btn" aria-label="Toggle color theme">◐ Theme</button>
+</div>
+<header>
+  <h1>FILL: the change in plain words</h1>
+  <p class="meta">FILL: repo · <code>base..head</code> or PR #n · YYYY-MM-DD</p>
+  <p>FILL: three short sentences. The problem. The change. The result.</p>
+</header>
+
+<nav class="toc" aria-label="Contents">
+  <strong>Contents</strong>
+  <ol>
+    <li><a href="#background">Background</a></li>
+    <li><a href="#intuition">Diff in action (Before vs. After simulator)</a></li>
+    <li><a href="#code">Code walkthrough</a></li>
+    <li><a href="#affects">What else this affects</a></li>
+    <li><a href="#quiz">Quiz</a></li>
+  </ol>
+</nav>
+
+<section id="background">
+  <h2>Background</h2>
+  <p class="skip">If you know FILL: the general ideas, skip to <a href="#background-here">the part about this repo</a>.</p>
+  <div class="callout"><strong>FILL: term</strong>FILL: one-sentence meaning.</div>
+  <h3 id="background-here">In this repo</h3>
+  <p>FILL: the parts of this system the change touches, with real files.</p>
+</section>
+
+<section id="intuition">
+  <h2>Diff in action</h2>
+  <p class="muted" id="sim-intro">Invented toy input replayed through <strong>Before</strong> and <strong>After</strong> this diff. Toggle versions or trigger a 🦡 Honey Badger edge case.</p>
+
+  <div id="diff-sim-root">
+    <div class="card">
+      <div class="controls">
+        <button type="button" class="ver-btn" data-ver="after" aria-pressed="true">After Change (NEW)</button>
+        <button type="button" class="ver-btn" data-ver="before">Before Change (OLD)</button>
+        <button type="button" class="ver-btn" data-ver="split">⇄ Compare Final Output</button>
+        <span class="muted">|</span>
+        <button type="button" id="sim-prev">← Back</button>
+        <button type="button" id="sim-play">▶ Play</button>
+        <button type="button" id="sim-next">Next →</button>
+        <span class="progress" id="sim-progress"></span>
+      </div>
+      <div class="badger-bar" id="badger-bar"></div>
+    </div>
+
+    <div id="sim-workbench" class="workbench">
+      <div class="card">
+        <div class="diagram" id="diff-svg-mount"></div>
+        <div class="bubbles" id="diff-bubbles" aria-live="polite"></div>
+      </div>
+      <div class="card">
+        <h3 id="diff-step-title">Step</h3>
+        <p id="diff-step-what" class="muted"></p>
+        <p id="diff-hunk-link"></p>
+        <div id="diff-state" class="state-strip"></div>
+        <div id="diff-payload"></div>
+      </div>
+    </div>
+
+    <div id="sim-split" class="split-compare" hidden>
+      <div class="card">
+        <h3>Before Change (OLD)</h3>
+        <p id="split-before-summary" class="muted"></p>
+        <pre id="split-before-out"></pre>
+      </div>
+      <div class="card">
+        <h3>After Change (NEW)</h3>
+        <p id="split-after-summary" class="muted"></p>
+        <pre id="split-after-out"></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="code">
+  <h2>Code walkthrough</h2>
+  <!-- Mark each logical step as an <article class="hunk" id="hunk-1"
+       data-sim-ver="after" data-sim-step="0"> so clicking "See in simulator"
+       jumps straight to that runtime step, and simulation steps link here. -->
+  <article class="hunk" id="hunk-1" data-sim-ver="after" data-sim-step="0">
+    <div class="hunk-head">
+      <h3>1. FILL: step name <code>path/file.ext:42</code></h3>
+    </div>
+    <pre><code><span class="del">- FILL: old line</span><span class="add">+ FILL: new line</span></code></pre>
+    <p>FILL: what it does now, and why.</p>
+  </article>
+</section>
+
+<section id="affects">
+  <h2>What else this affects</h2>
+  <div class="callout warn"><strong>FILL: edge case</strong>FILL: what happens and why it matters.</div>
+</section>
+
+<section id="quiz">
+  <h2>Quiz</h2>
+  <p>Six questions, from easy to hard. Click an answer to see if it is right and why.</p>
+  <div id="quiz-list"></div>
+  <div id="score" aria-live="polite"><span>0 of 0 answered</span></div>
+</section>
+</main>
+
+<!-- FILL: Before vs. After diff simulation model. Set "enabled": false only for
+     pure renames/formatting changes that have no runtime flow difference. -->
+<script type="application/json" id="sim-data">
+{
+  "enabled": true,
+  "lanes": [
+    {"id": "caller", "label": "Caller"},
+    {"id": "changed", "label": "Changed Unit"},
+    {"id": "store", "label": "Storage"}
+  ],
+  "nodes": [
+    {"id": "client", "lane": "caller", "label": "API Caller", "diff": "unchanged"},
+    {"id": "handler", "lane": "changed", "label": "Order Handler", "diff": "modified"},
+    {"id": "idem", "lane": "changed", "label": "Idempotency Check", "diff": "added"},
+    {"id": "db", "lane": "store", "label": "orders table", "diff": "unchanged"}
+  ],
+  "edges": [
+    {"id": "e1", "from": "client", "to": "handler", "diff": "unchanged", "label": "POST /orders"},
+    {"id": "e2", "from": "handler", "to": "idem", "diff": "added", "label": "lookup key"},
+    {"id": "e3", "from": "handler", "to": "db", "diff": "modified", "label": "INSERT"}
+  ],
+  "cases": [
+    {
+      "id": "duplicate-retry",
+      "label": "Duplicate client retry (invented)",
+      "chaos": true,
+      "before": {
+        "summary": "FILL: Retry inserted a duplicate row and charged twice.",
+        "finalOutput": {"rows_inserted": 2, "status": "duplicate_bug"},
+        "steps": [
+          {
+            "title": "Retry bypasses check and inserts second row",
+            "from": "handler",
+            "to": "db",
+            "edge": "e3",
+            "packet": "2nd INSERT!",
+            "what": "FILL: Before this diff, retrying POST /orders wrote a second order.",
+            "hunk": "hunk-1",
+            "state": {"orders_count": "2 (bug)"},
+            "payload": {"idempotency_key": "k_9", "order_id": "ord_2"},
+            "bubbles": [{"kind": "chaos", "label": "🦡 Pre-fix bug", "detail": "No key check before INSERT.", "proof": "src/orders.py:40"}]
+          }
+        ]
+      },
+      "after": {
+        "summary": "FILL: Retry hits idempotency key and returns the existing order.",
+        "finalOutput": {"rows_inserted": 1, "status": "deduplicated"},
+        "steps": [
+          {
+            "title": "Handler checks idempotency key first",
+            "from": "handler",
+            "to": "idem",
+            "edge": "e2",
+            "packet": "check k_9",
+            "what": "FILL: After this diff, duplicate key k_9 returns the first order without a second INSERT.",
+            "hunk": "hunk-1",
+            "state": {"orders_count": "1 (safe)", "cache": "hit k_9"},
+            "payload": {"idempotency_key": "k_9", "order_id": "ord_1", "deduplicated": true},
+            "bubbles": [{"kind": "fact", "label": "+ NEW guard", "detail": "Unique index + lookup prevents double write.", "proof": "src/orders.py:44"}]
+          }
+        ]
+      }
+    }
+  ]
+}
+</script>
+
+<script type="application/json" id="quiz-data">
+[
+  {"level": "easy", "q": "FILL: question", "options": ["FILL: A", "FILL: B", "FILL: C", "FILL: D"], "answer": 1, "why": "FILL: reason, with the code reference. A is wrong because ..."}
+]
+</script>
+
+<script>
+(function () {
+  var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  document.getElementById("theme-btn").addEventListener("click", function () {
+    var root = document.documentElement;
+    root.setAttribute("data-theme", root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+  });
+
+  // Classic [data-toggle] and [data-stepper] support for optional UI mocks.
+  document.querySelectorAll("[data-toggle]").forEach(function (box) {
+    var states = Array.prototype.slice.call(box.querySelectorAll(":scope > [data-state]"));
+    if (!states.length) return;
+    var bar = document.createElement("div"); bar.className = "controls";
+    var buttons = states.map(function (state, i) {
+      var b = document.createElement("button"); b.type = "button"; b.textContent = state.getAttribute("data-state");
+      b.addEventListener("click", function () { show(i); }); bar.appendChild(b); return b;
+    });
+    box.insertBefore(bar, box.firstChild);
+    function show(i) { states.forEach(function (s, j) { s.hidden = j !== i; buttons[j].setAttribute("aria-pressed", String(j === i)); }); }
+    show(0);
+  });
+
+  // Live Before vs. After Diff Simulator.
+  var sim = { enabled: false };
+  try { sim = JSON.parse(document.getElementById("sim-data").textContent); } catch (e) {}
+  var simRoot = document.getElementById("diff-sim-root");
+
+  if (!sim || !sim.enabled || !(sim.cases || []).length) {
+    if (simRoot) simRoot.hidden = true;
+  } else {
+    var curVer = "after", caseIdx = 0, stepIdx = 0, timer = null, animFrame = null;
+    var nodeCoords = {}, edgePaths = {};
+    var svgMount = document.getElementById("diff-svg-mount");
+
+    function stopPlay() {
+      if (timer) { clearInterval(timer); timer = null; }
+      document.getElementById("sim-play").textContent = "▶ Play";
+    }
+    function activeCase() { return sim.cases[caseIdx] || sim.cases[0]; }
+    function activeBranch() {
+      var c = activeCase();
+      return (curVer === "before" ? c.before : c.after) || { steps: [] };
+    }
+
+    function buildGraph() {
+      svgMount.textContent = ""; nodeCoords = {}; edgePaths = {};
+      var lanes = sim.lanes && sim.lanes.length ? sim.lanes : [{ id: "main", label: "Flow" }];
+      var buckets = {}; lanes.forEach(function (l) { buckets[l.id] = []; });
+      (sim.nodes || []).forEach(function (n) { (buckets[n.lane] || buckets[lanes[0].id]).push(n); });
+      var maxCols = 1;
+      lanes.forEach(function (l) { if (buckets[l.id].length > maxCols) maxCols = buckets[l.id].length; });
+      var width = Math.max(600, 48 + maxCols * 195), laneH = 108, height = 28 + lanes.length * laneH;
+      var ns = "http://www.w3.org/2000/svg";
+      function el(t, a) { var e = document.createElementNS(ns, t); Object.keys(a || {}).forEach(function (k) { e.setAttribute(k, a[k]); }); return e; }
+      var svg = el("svg", { viewBox: "0 0 " + width + " " + height, role: "img", "aria-label": "Before and after diff flow diagram" });
+      var defs = el("defs");
+      var m = el("marker", { id: "arrowhead", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "6.5", markerHeight: "6.5", orient: "auto-start-reverse" });
+      m.appendChild(el("path", { d: "M0,0 L10,5 L0,10 z", fill: "currentColor" }));
+      defs.appendChild(m); svg.appendChild(defs);
+
+      lanes.forEach(function (lane, li) {
+        var y0 = 14 + li * laneH;
+        svg.appendChild(el("rect", { class: "lane-bg", x: 8, y: y0, width: width - 16, height: laneH - 10, rx: 9 }));
+        var lbl = el("text", { class: "lane-label", x: 18, y: y0 + 18 }); lbl.textContent = lane.label; svg.appendChild(lbl);
+        var row = buckets[lane.id], span = width - 48;
+        row.forEach(function (n, ni) {
+          nodeCoords[n.id] = { x: 24 + (span / (row.length + 1)) * (ni + 1), y: y0 + 58, w: 154, h: 50, node: n };
+        });
+      });
+
+      var eg = el("g");
+      (sim.edges || []).forEach(function (edge) {
+        var a = nodeCoords[edge.from], b = nodeCoords[edge.to];
+        if (!a || !b) return;
+        var dy = b.y - a.y, dx = b.x - a.x;
+        var sx = Math.abs(dy) > 30 ? a.x : a.x + (dx >= 0 ? a.w / 2 : -a.w / 2);
+        var sy = Math.abs(dy) > 30 ? a.y + (dy > 0 ? a.h / 2 : -a.h / 2) : a.y;
+        var tx = Math.abs(dy) > 30 ? b.x : b.x + (dx >= 0 ? -b.w / 2 : b.w / 2);
+        var ty = Math.abs(dy) > 30 ? b.y + (dy > 0 ? -b.h / 2 : b.h / 2) : b.y;
+        var mx = (sx + tx) / 2, my = (sy + ty) / 2;
+        var d = Math.abs(dy) > 30 ? "M" + sx + "," + sy + " C" + sx + "," + my + " " + tx + "," + my + " " + tx + "," + ty : "M" + sx + "," + sy + " Q" + mx + "," + (my - 12) + " " + tx + "," + ty;
+        var p = el("path", { class: "edge " + (edge.diff || "unchanged"), d: d, "data-edge": edge.id, "marker-end": "url(#arrowhead)" });
+        eg.appendChild(p); edgePaths[edge.id] = p; edgePaths[edge.from + "->" + edge.to] = p;
+      });
+      svg.appendChild(eg);
+
+      var ng = el("g");
+      Object.keys(nodeCoords).forEach(function (id) {
+        var info = nodeCoords[id], n = info.node, diff = n.diff || "unchanged";
+        var g = el("g", { class: "node-g " + diff, "data-node": id });
+        g.appendChild(el("rect", { x: info.x - info.w / 2, y: info.y - info.h / 2, width: info.w, height: info.h, rx: 8 }));
+        var t = el("text", { x: info.x, y: info.y + (diff === "unchanged" ? 4 : -2), "text-anchor": "middle" });
+        t.textContent = n.label; g.appendChild(t);
+        if (diff !== "unchanged") {
+          var badge = el("text", { class: "diff-tag " + diff, x: info.x, y: info.y + 14, "text-anchor": "middle" });
+          badge.textContent = diff === "added" ? "+ NEW" : (diff === "removed" ? "- REMOVED" : "~ CHANGED");
+          g.appendChild(badge);
+        }
+        ng.appendChild(g);
+      });
+      svg.appendChild(ng);
+      svg.appendChild(el("g", { id: "diff-packet-layer" }));
+      svgMount.appendChild(svg);
+    }
+
+    function animateStep(step, isChaos) {
+      if (animFrame) { cancelAnimationFrame(animFrame); animFrame = null; }
+      var layer = document.getElementById("diff-packet-layer");
+      if (!layer) return;
+      layer.textContent = "";
+      if (!step) return;
+      var path = (step.edge && edgePaths[step.edge]) || edgePaths[step.from + "->" + step.to];
+      if (!path || typeof path.getTotalLength !== "function") return;
+      var total = path.getTotalLength(); if (!total) return;
+      var ns = "http://www.w3.org/2000/svg";
+      var dot = document.createElementNS(ns, "circle");
+      dot.setAttribute("class", "packet-dot" + (isChaos ? " chaos" : ""));
+      dot.setAttribute("r", "6.5"); layer.appendChild(dot);
+      var pill = document.createElementNS(ns, "g");
+      pill.setAttribute("class", "packet-pill" + (isChaos ? " chaos" : ""));
+      if (step.packet) {
+        var w = Math.max(54, step.packet.length * 7.2 + 16);
+        var r = document.createElementNS(ns, "rect");
+        r.setAttribute("x", String(-w / 2)); r.setAttribute("y", "-23"); r.setAttribute("width", String(w)); r.setAttribute("height", "18"); r.setAttribute("rx", "9");
+        var tx = document.createElementNS(ns, "text");
+        tx.setAttribute("x", "0"); tx.setAttribute("y", "-10"); tx.setAttribute("text-anchor", "middle"); tx.textContent = step.packet;
+        pill.appendChild(r); pill.appendChild(tx); layer.appendChild(pill);
+      }
+      function place(p) {
+        var pt = path.getPointAtLength(p * total);
+        dot.setAttribute("cx", pt.x); dot.setAttribute("cy", pt.y);
+        pill.setAttribute("transform", "translate(" + pt.x + "," + pt.y + ")");
+      }
+      if (reducedMotion) { place(0.65); return; }
+      var start = performance.now();
+      function tick(now) {
+        var t = Math.min(1, (now - start) / 700);
+        place(t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+        if (t < 1) animFrame = requestAnimationFrame(tick);
+      }
+      animFrame = requestAnimationFrame(tick);
+    }
+
+    function renderSim() {
+      var c = activeCase();
+      document.querySelectorAll(".ver-btn").forEach(function (b) {
+        b.setAttribute("aria-pressed", String(b.getAttribute("data-ver") === curVer));
+      });
+      var isSplit = curVer === "split";
+      document.getElementById("sim-workbench").hidden = isSplit;
+      document.getElementById("sim-split").hidden = !isSplit;
+      if (isSplit) {
+        document.getElementById("split-before-summary").textContent = (c.before && c.before.summary) || "";
+        document.getElementById("split-after-summary").textContent = (c.after && c.after.summary) || "";
+        document.getElementById("split-before-out").textContent = JSON.stringify((c.before && c.before.finalOutput) || {}, null, 2);
+        document.getElementById("split-after-out").textContent = JSON.stringify((c.after && c.after.finalOutput) || {}, null, 2);
+        document.getElementById("sim-progress").textContent = "Comparing final outputs";
+        return;
+      }
+
+      var branch = activeBranch(), steps = branch.steps || [];
+      if (stepIdx >= steps.length) stepIdx = 0;
+      var step = steps[stepIdx] || null;
+      var isChaos = !!(c.chaos && curVer === "before");
+
+      document.getElementById("sim-prev").disabled = stepIdx === 0;
+      document.getElementById("sim-next").disabled = stepIdx >= steps.length - 1;
+      document.getElementById("sim-progress").textContent = steps.length
+        ? ((curVer === "before" ? "Before" : "After") + " · Step " + (stepIdx + 1) + " of " + steps.length)
+        : "";
+
+      svgMount.querySelectorAll(".node-g").forEach(function (g) {
+        var id = g.getAttribute("data-node");
+        var hot = step && (id === step.from || id === step.to);
+        g.classList.toggle("hot", !!hot); g.classList.toggle("chaos", !!(hot && isChaos));
+      });
+      svgMount.querySelectorAll(".edge").forEach(function (e) {
+        var id = e.getAttribute("data-edge");
+        var active = step && (id === step.edge || e === edgePaths[step.from + "->" + step.to]);
+        e.classList.toggle("active", !!active); e.classList.toggle("chaos", !!(active && isChaos));
+      });
+
+      document.getElementById("diff-step-title").textContent = step ? step.title : (branch.summary || "");
+      document.getElementById("diff-step-what").textContent = step ? (step.what || "") : "";
+
+      var hunkLink = document.getElementById("diff-hunk-link"); hunkLink.textContent = "";
+      if (step && step.hunk) {
+        var jb = document.createElement("button"); jb.type = "button";
+        jb.textContent = "↓ Jump to code (" + step.hunk + ")";
+        jb.addEventListener("click", function () {
+          var target = document.getElementById(step.hunk);
+          if (target) {
+            target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+            target.classList.add("flash");
+            setTimeout(function () { target.classList.remove("flash"); }, 1400);
+          }
+        });
+        hunkLink.appendChild(jb);
+      }
+
+      var stEl = document.getElementById("diff-state"); stEl.textContent = "";
+      Object.keys((step && step.state) || {}).forEach(function (k) {
+        var sp = document.createElement("span");
+        sp.className = "state-pill " + (isChaos ? "chaos" : "changed");
+        sp.textContent = k + ": " + step.state[k];
+        stEl.appendChild(sp);
+      });
+
+      var payEl = document.getElementById("diff-payload"); payEl.textContent = "";
+      if (step && step.payload) {
+        var pre = document.createElement("pre");
+        pre.textContent = JSON.stringify(step.payload, null, 2);
+        payEl.appendChild(pre);
+      }
+
+      var bubEl = document.getElementById("diff-bubbles"); bubEl.textContent = "";
+      ((step && step.bubbles) || []).forEach(function (b) {
+        var btn = document.createElement("button"); btn.type = "button";
+        btn.className = "bubble " + (b.kind || "fact");
+        var st = document.createElement("strong"); st.textContent = b.label + " ";
+        var sp = document.createElement("span"); sp.textContent = b.detail || "";
+        var pr = document.createElement("div"); pr.className = "proof"; pr.textContent = b.proof ? ("Proof: " + b.proof) : "";
+        btn.appendChild(st); btn.appendChild(sp); btn.appendChild(pr);
+        btn.addEventListener("click", function () { btn.classList.toggle("open"); });
+        bubEl.appendChild(btn);
+      });
+
+      animateStep(step, isChaos);
+    }
+
+    function renderBadgerCases() {
+      var bar = document.getElementById("badger-bar"); bar.textContent = "";
+      if (sim.cases.length <= 1 && !sim.cases[0].chaos) { bar.hidden = true; return; }
+      bar.hidden = false;
+      var tag = document.createElement("span"); tag.className = "badger-tag"; tag.textContent = "🦡 Scenarios & Edge Cases:";
+      bar.appendChild(tag);
+      sim.cases.forEach(function (c, idx) {
+        var b = document.createElement("button"); b.type = "button";
+        if (c.chaos) b.className = "badger";
+        b.textContent = (c.chaos ? "🦡 " : "✓ ") + c.label;
+        b.setAttribute("aria-pressed", String(idx === caseIdx));
+        b.addEventListener("click", function () { stopPlay(); caseIdx = idx; stepIdx = 0; renderBadgerCases(); renderSim(); });
+        bar.appendChild(b);
+      });
+    }
+
+    document.querySelectorAll(".ver-btn").forEach(function (b) {
+      b.addEventListener("click", function () { stopPlay(); curVer = b.getAttribute("data-ver"); stepIdx = 0; renderSim(); });
+    });
+    document.getElementById("sim-prev").addEventListener("click", function () { stopPlay(); if (stepIdx > 0) { stepIdx--; renderSim(); } });
+    document.getElementById("sim-next").addEventListener("click", function () {
+      stopPlay();
+      var steps = activeBranch().steps || [];
+      if (stepIdx < steps.length - 1) { stepIdx++; renderSim(); }
+    });
+    document.getElementById("sim-play").addEventListener("click", function () {
+      if (timer) { stopPlay(); return; }
+      if (curVer === "split") curVer = "after";
+      var steps = activeBranch().steps || [];
+      if (!steps.length) return;
+      if (stepIdx >= steps.length - 1) stepIdx = 0;
+      document.getElementById("sim-play").textContent = "❚❚ Pause"; renderSim();
+      timer = setInterval(function () {
+        var s = activeBranch().steps || [];
+        if (stepIdx < s.length - 1) { stepIdx++; renderSim(); } else { stopPlay(); }
+      }, 1400);
+    });
+
+    // Bidirectional Code Hunk -> Simulator replay buttons.
+    document.querySelectorAll(".hunk[data-sim-step]").forEach(function (hunk) {
+      var head = hunk.querySelector(".hunk-head");
+      if (!head) return;
+      var btn = document.createElement("button"); btn.type = "button";
+      btn.textContent = "▶ Replay in simulator";
+      btn.addEventListener("click", function () {
+        stopPlay();
+        curVer = hunk.getAttribute("data-sim-ver") || "after";
+        stepIdx = Number(hunk.getAttribute("data-sim-step")) || 0;
+        renderSim();
+        simRoot.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+      });
+      head.appendChild(btn);
+    });
+
+    buildGraph();
+    renderBadgerCases();
+    renderSim();
+  }
+
+  // Quiz ladder.
+  var data = [];
+  try { data = JSON.parse(document.getElementById("quiz-data").textContent); } catch (e) { data = []; }
+  var list = document.getElementById("quiz-list"), score = document.querySelector("#score span");
+  var answered = 0, right = 0, letters = "ABCD";
+  function update() { score.textContent = answered + " of " + data.length + " answered, " + right + " right"; }
+  data.forEach(function (item, n) {
+    var box = document.createElement("div"); box.className = "q";
+    var level = document.createElement("div"); level.className = "level " + item.level;
+    level.textContent = (n + 1) + " · " + item.level;
+    var ask = document.createElement("div"); ask.className = "ask"; ask.textContent = item.q;
+    var why = document.createElement("div"); why.className = "why";
+    box.appendChild(level); box.appendChild(ask);
+    var buttons = item.options.map(function (text, i) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "opt";
+      b.textContent = letters[i] + ". " + text;
+      b.addEventListener("click", function () {
+        if (box.classList.contains("done")) return;
+        box.classList.add("done"); answered++;
+        if (i === item.answer) right++;
+        b.classList.add(i === item.answer ? "right" : "wrong");
+        buttons[item.answer].classList.add("right");
+        why.textContent = (i === item.answer ? "Right. " : "Not quite: the answer is " + letters[item.answer] + ". ") + item.why;
+        update();
+      });
+      box.appendChild(b); return b;
+    });
+    box.appendChild(why); list.appendChild(box);
+  });
+  update();
+})();
+</script>
+</body>
+</html>

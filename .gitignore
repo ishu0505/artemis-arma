@@ -12,3 +12,8 @@
 *.log
 .DS_Store
 .agents/work/
+# >>> agent-kit (managed by install.sh; edit SHARE in .agents/agent-kit.conf)
+.claude/settings.local.json
+.claude/*.local.*
+CLAUDE.local.md
+# <<< agent-kit

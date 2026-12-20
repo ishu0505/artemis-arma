@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- agent-kit: orca-dig built=YYYY-MM-DD engine=v2 scope=repo source_commit=FILL source_paths=src/ -->
+<!-- orca-dig v2 visual micro-simulation (agent_dev_kit). Copy to
+     <LEARNING_DIR>/orca/digs/<slug>.html or .agent-workspace/orca/digs/<slug>.html,
+     fill the header marker, title, summary, and #dig-data. Keep CSS and script intact. -->
+<title>FILL: Deep-Dive Title | Orca-Dig</title>
+<style>
+:root {
+  --bg: #0b0f17; --surface: #121826; --surface-2: #182032; --text: #eef2f8; --muted: #8b98b0;
+  --line: #28344a; --accent: #3b82f6; --accent-soft: #132542;
+  --good: #22c55e; --good-soft: #0f291e; --warn: #f59e0b; --warn-soft: #2d210b;
+  --bad: #ef4444; --bad-soft: #311418; --purple: #a855f7; --purple-soft: #28173c; --code-bg: #0a0e17;
+}
+:root[data-theme="light"] {
+  --bg: #f6f8fb; --surface: #ffffff; --surface-2: #eef2f7; --text: #161d29; --muted: #5a677d;
+  --line: #d4dce8; --accent: #2563eb; --accent-soft: #e8f0fe;
+  --good: #16a34a; --good-soft: #e6f7ed; --warn: #d97706; --warn-soft: #fef3c7;
+  --bad: #dc2626; --bad-soft: #fee2e2; --purple: #7c3aed; --purple-soft: #f3e8ff; --code-bg: #f1f5f9;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.48 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1120px; margin: 0 auto; padding: 14px 18px 48px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { font: .84em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
+pre { white-space: pre; overflow-x: auto; max-width: 100%; background: var(--code-bg); border: 1px solid var(--line);
+  border-radius: 8px; padding: 9px 11px; margin: 5px 0 0; font: 11.8px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; font-size: .88rem; color: var(--muted); }
+header h1 { font-size: 1.65rem; line-height: 1.25; margin: 0 0 6px; }
+header .meta { color: var(--muted); font-size: .86rem; margin: 0 0 6px; }
+header .summary { max-width: 900px; margin: 0 0 12px; }
+.metaphor { background: var(--accent-soft); border-left: 4px solid var(--accent); border-radius: 0 10px 10px 0; padding: 9px 14px; margin: 0 0 16px; font-size: .92rem; }
+button { font: inherit; font-size: .86rem; cursor: pointer; border: 1px solid var(--line); background: var(--surface);
+  color: var(--text); border-radius: 8px; padding: 6px 12px; transition: background .15s, border-color .15s; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { opacity: .42; cursor: default; }
+.toy-panel { background: var(--surface); border: 2px solid var(--accent); border-radius: 14px; padding: 16px 18px; margin-bottom: 16px; }
+.toy-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.toy-head h2 { margin: 0; font-size: 1.12rem; }
+.controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 10px 0 14px; }
+.ctrl { background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.ctrl label { font-size: .82rem; font-weight: 700; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+.ctrl select, .ctrl input[type="range"] { width: 100%; }
+.ctrl select { background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font: inherit; font-size: .86rem; }
+.ctrl .chk-row { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text); font-weight: 600; font-size: .86rem; }
+.toolbar { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dots { display: flex; gap: 5px; margin-left: auto; flex-wrap: wrap; }
+.dot { width: 28px; height: 28px; border-radius: 999px; padding: 0; font-size: .8rem; display: inline-flex; align-items: center; justify-content: center; }
+.stage-card { background: var(--surface); border: 1.5px solid var(--line); border-radius: 14px; padding: 18px; margin-bottom: 14px; }
+.stage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.stage-head h2 { margin: 0; font-size: 1.18rem; }
+.visual-strip { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; padding: 14px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; margin: 12px 0; min-height: 76px; }
+.v-tile { background: var(--surface); border: 1.5px solid var(--accent); border-radius: 10px; padding: 9px 13px; display: flex; flex-direction: column; gap: 2px; min-width: 124px; }
+.v-tile.good { border-color: var(--good); background: var(--good-soft); }
+.v-tile.warn { border-color: var(--warn); background: var(--warn-soft); }
+.v-tile.bad { border-color: var(--bad); background: var(--bad-soft); }
+.v-tile.purple { border-color: var(--purple); background: var(--purple-soft); }
+.v-tile .v-ico { font-size: 1.25rem; }
+.v-tile strong { font-size: .9rem; }
+.v-tile span { font-size: .8rem; color: var(--muted); }
+.v-arrow { font-size: 1.2rem; color: var(--accent); font-weight: 700; }
+.example-box { background: var(--good-soft); border-left: 4px solid var(--good); border-radius: 0 10px 10px 0; padding: 10px 14px; margin: 12px 0; font-size: .92rem; }
+.code-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+@media (max-width: 820px) { .code-grid { grid-template-columns: 1fr; } }
+.code-pane-lbl { font-size: .82rem; font-weight: 700; color: var(--accent); }
+.exceptions-box { margin-top: 16px; background: var(--warn-soft); border: 1.5px dashed var(--warn); border-radius: 12px; padding: 12px 16px; }
+.exceptions-box summary { cursor: pointer; font-weight: 700; color: var(--warn); font-size: .95rem; }
+.exc-list { margin: 10px 0 0; padding-left: 18px; display: grid; gap: 7px; font-size: .9rem; }
+.exc-list li.triggered { background: var(--bad-soft); border: 1px solid var(--bad); border-radius: 8px; padding: 6px 10px; list-style: none; margin-left: -18px; }
+.muted { color: var(--muted); font-size: .86rem; }
+</style>
+</head>
+<body>
+<main>
+<div class="topbar">
+  <span>🔬 <strong>Orca-Dig</strong> · visual deep-dive micro-simulation <span id="back-crumb"></span></span>
+  <button type="button" id="theme-btn" aria-label="Toggle color theme">◐ Light / Dark</button>
+</div>
+<header>
+  <h1 id="dig-title">FILL: Deep-Dive Title</h1>
+  <p class="meta" id="dig-meta">FILL: Scope · YYYY-MM-DD</p>
+  <p class="summary" id="dig-summary">FILL: One or two plain-English sentences answering the question at a high level.</p>
+  <div class="metaphor" id="dig-metaphor" hidden></div>
+</header>
+
+<section class="toy-panel" id="toy-panel" hidden>
+  <div class="toy-head">
+    <h2 id="toy-title">🎮 Try Changing the Inputs</h2>
+    <span class="muted" id="toy-hint">Adjust controls to see how tiles and special cases react live.</span>
+  </div>
+  <div class="controls" id="toy-controls"></div>
+  <div class="visual-strip" id="toy-visual"></div>
+  <p id="toy-explain" style="margin:10px 0 0;font-weight:600"></p>
+  <div class="code-grid" id="toy-code-grid" hidden>
+    <div id="toy-json-col">
+      <div class="code-pane-lbl">📦 Live Output Snapshot</div>
+      <pre id="toy-json"></pre>
+    </div>
+    <div id="toy-snip-col" hidden>
+      <div class="code-pane-lbl">📄 Real Implementation <span id="toy-snip-path"></span></div>
+      <pre id="toy-snip"></pre>
+    </div>
+  </div>
+</section>
+
+<div class="toolbar">
+  <button type="button" id="btn-reset">⏮ Reset</button>
+  <button type="button" id="btn-prev">← Back</button>
+  <button type="button" id="btn-play">▶ Play</button>
+  <button type="button" id="btn-next">Next →</button>
+  <div class="dots" id="step-dots"></div>
+</div>
+
+<article class="stage-card">
+  <div class="stage-head">
+    <h2 id="step-title">Step 1</h2>
+    <span class="muted" id="step-code"></span>
+  </div>
+  <div class="visual-strip" id="visual-mount"></div>
+  <p id="step-what"></p>
+  <div class="example-box" id="example-box"></div>
+  <div class="code-grid" id="step-code-grid" hidden>
+    <div id="step-json-col" hidden>
+      <div class="code-pane-lbl">📦 Data Snapshot</div>
+      <pre id="json-mount"></pre>
+    </div>
+    <div id="step-snip-col" hidden>
+      <div class="code-pane-lbl">📄 Real Code Snippet</div>
+      <pre id="snip-mount"></pre>
+    </div>
+  </div>
+</article>
+
+<details class="exceptions-box" open>
+  <summary>⚡ Special Cases &amp; Exceptions</summary>
+  <ul class="exc-list" id="exc-list"></ul>
+</details>
+</main>
+
+<script type="application/json" id="dig-data">
+{
+  "title": "How PDF Pages Are Split During Indexing",
+  "meta": "Repo: example · src/indexer/ · 2026-01-01",
+  "summary": "Walk through an invented 10-page invoice PDF to see how the indexer slices pages into overlapping batches before embedding.",
+  "metaphor": "Imagine cutting a long ribbon of invoice pages into 4-page strips, while copying the last page of each strip onto the start of the next so tables across page breaks stay whole.",
+  "backHref": "../index.html",
+  "backLabel": "← Back to Orca",
+  "toy": {
+    "title": "🎮 Play With the Splitter",
+    "hint": "Slide page count or toggle encryption to watch chunks and Special Cases react live.",
+    "code": "src/indexer/split.py:18",
+    "codeSnippet": "def plan_page_chunks(pdf, batch_size=4, overlap=1):\n    if pdf.is_encrypted:\n        raise PdfLockedError('needs_password')\n    if pdf.page_count == 0:\n        return []  # emits indexing_skipped\n    step = max(1, batch_size - overlap)\n    return [(i, min(i + batch_size - 1, pdf.page_count))\n            for i in range(1, pdf.page_count + 1, step)]",
+    "controls": [
+      { "id": "pages", "label": "📄 PDF Page Count", "type": "range", "min": 0, "max": 12, "value": 10, "unit": " pages" },
+      { "id": "encrypted", "label": "🔒 Encrypted / Locked PDF", "type": "toggle", "value": false }
+    ],
+    "outcomes": [
+      {
+        "when": { "encrypted": true },
+        "triggerException": "exc-enc",
+        "visual": [
+          { "icon": "🔒", "label": "PdfLockedError", "sub": "status -> needs_password (no retries)", "tone": "bad" }
+        ],
+        "explain": "Special case triggered: encrypted PDFs stop immediately before chunking.",
+        "data": { "error": "PdfLockedError", "status": "needs_password", "chunks": [] }
+      },
+      {
+        "when": { "pages": { "eq": 0 } },
+        "triggerException": "exc-zero",
+        "visual": [
+          { "icon": "🕳️", "label": "0-Page PDF", "sub": "emits indexing_skipped", "tone": "warn" }
+        ],
+        "explain": "Special case triggered: 0-page PDF returns an empty chunk list.",
+        "data": { "pageCount": 0, "event": "indexing_skipped", "chunks": [] }
+      },
+      {
+        "when": { "pages": { "lte": 4 } },
+        "triggerException": "exc-single",
+        "visual": [
+          { "icon": "✂️", "label": "Chunk 1 (Single)", "sub": "all pages fit, 0 overlap", "tone": "good" }
+        ],
+        "explain": "Tiny PDF (4 pages or fewer): fits in 1 single chunk with zero overlap.",
+        "data": { "chunks": [[1, 4]], "overlapPages": 0 }
+      },
+      {
+        "when": {},
+        "visual": [
+          { "icon": "✂️", "label": "Chunk 1", "sub": "pp. 1–4", "tone": "good" },
+          { "icon": "✂️", "label": "Chunk 2", "sub": "pp. 4–7 (p4 overlap)", "tone": "good" },
+          { "icon": "✂️", "label": "Chunk 3", "sub": "pp. 7–10 (p7 overlap)", "tone": "good" }
+        ],
+        "explain": "Multi-chunk split: each next chunk repeats the last page of the previous chunk.",
+        "data": { "batchSize": 4, "overlap": 1, "chunks": [[1, 4], [4, 7], [7, 10]] }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "title": "1. Read PDF page count",
+      "code": "src/indexer/split.py:18",
+      "codeSnippet": "if pdf.is_encrypted:\n    raise PdfLockedError('needs_password')\nif pdf.page_count == 0:\n    return []",
+      "visual": [
+        { "icon": "📄", "label": "inv_10p.pdf", "sub": "10 pages", "tone": "" },
+        { "arrow": "→" },
+        { "icon": "🔍", "label": "Page Reader", "sub": "counts pages", "tone": "purple" }
+      ],
+      "what": "The indexer opens the uploaded PDF and counts pages without rendering images yet.",
+      "example": "Invented example: inv_10p.pdf has 10 pages, so the splitter plans 3 batches of 4 pages (with 1-page overlap).",
+      "data": { "file": "inv_10p.pdf", "pageCount": 10, "batchSize": 4, "overlap": 1 }
+    },
+    {
+      "title": "2. Slice into overlapping chunks",
+      "code": "src/indexer/split.py:34",
+      "codeSnippet": "step = max(1, batch_size - overlap)\nreturn [(i, min(i + batch_size - 1, pdf.page_count))\n        for i in range(1, pdf.page_count + 1, step)]",
+      "visual": [
+        { "icon": "✂️", "label": "Chunk 1", "sub": "pp. 1–4", "tone": "good" },
+        { "icon": "✂️", "label": "Chunk 2", "sub": "pp. 4–7", "tone": "good" },
+        { "icon": "✂️", "label": "Chunk 3", "sub": "pp. 7–10", "tone": "good" }
+      ],
+      "what": "Each chunk repeats the previous chunk's last page so tables split across page breaks stay intact.",
+      "example": "Invented example: a line-item table starting on page 4 and ending on page 5 stays together inside Chunk 2 (pp. 4–7).",
+      "data": { "chunks": [[1, 4], [4, 7], [7, 10]] }
+    }
+  ],
+  "exceptions": [
+    { "id": "exc-enc", "case": "Encrypted or password-protected PDF", "behavior": "Reader raises PdfLockedError and marks the file status as needs_password without retrying.", "proof": "src/indexer/split.py:22" },
+    { "id": "exc-zero", "case": "0-page or corrupt PDF", "behavior": "Returns an empty chunk list and emits an indexing_skipped event.", "proof": "src/indexer/split.py:27" },
+    { "id": "exc-single", "case": "Tiny PDF (<= batch size)", "behavior": "Produces 1 single chunk with zero overlap pages.", "proof": "src/indexer/split.py:31" }
+  ]
+}
+</script>
+
+<script>
+(function () {
+  var dig = JSON.parse(document.getElementById("dig-data").textContent);
+  var steps = dig.steps || [], idx = 0, timer = null;
+
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>'"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[c]; }); }
+
+  document.getElementById("dig-title").textContent = dig.title || "Orca-Dig";
+  document.getElementById("dig-meta").textContent = dig.meta || "";
+  document.getElementById("dig-summary").textContent = dig.summary || "";
+  if (dig.metaphor) {
+    var mEl = document.getElementById("dig-metaphor");
+    mEl.hidden = false;
+    mEl.innerHTML = "💡 <strong>Mental model:</strong> " + esc(dig.metaphor);
+  }
+  if (dig.backHref) {
+    var c = document.getElementById("back-crumb");
+    c.innerHTML = " · <a href='" + esc(dig.backHref) + "'>" + esc(dig.backLabel || "← Back") + "</a>";
+  }
+
+  document.getElementById("theme-btn").addEventListener("click", function () {
+    var r = document.documentElement;
+    r.setAttribute("data-theme", r.getAttribute("data-theme") === "light" ? "dark" : "light");
+  });
+
+  function renderTiles(container, items) {
+    container.textContent = "";
+    (items || []).forEach(function (item) {
+      if (item.arrow) {
+        var ar = document.createElement("span"); ar.className = "v-arrow"; ar.textContent = item.arrow; container.appendChild(ar);
+      } else {
+        var tile = document.createElement("div"); tile.className = "v-tile " + (item.tone || "");
+        tile.innerHTML = "<span class='v-ico'>" + esc(item.icon || "🔹") + "</span><strong>" + esc(item.label || "") + "</strong><span>" + esc(item.sub || "") + "</span>";
+        container.appendChild(tile);
+      }
+    });
+  }
+
+  // Exceptions list
+  var excList = document.getElementById("exc-list"); excList.textContent = "";
+  (dig.exceptions || []).forEach(function (ex, i) {
+    var li = document.createElement("li");
+    if (ex.id) li.id = "exc-" + ex.id.replace(/^exc-/, "");
+    li.dataset.excId = ex.id || ("e" + i);
+    li.innerHTML = "<strong>" + esc(ex.case || "Edge case") + ":</strong> " + esc(ex.behavior || "") + (ex.proof ? " <code>" + esc(ex.proof) + "</code>" : "");
+    excList.appendChild(li);
+  });
+
+  function highlightException(excId) {
+    Array.prototype.forEach.call(excList.querySelectorAll("li"), function (li) {
+      li.classList.toggle("triggered", Boolean(excId && li.dataset.excId === excId));
+    });
+  }
+
+  // Optional Interactive Input Toy
+  if (dig.toy && dig.toy.controls && dig.toy.controls.length && dig.toy.outcomes && dig.toy.outcomes.length) {
+    var toy = dig.toy;
+    document.getElementById("toy-panel").hidden = false;
+    if (toy.title) document.getElementById("toy-title").textContent = toy.title;
+    if (toy.hint) document.getElementById("toy-hint").textContent = toy.hint;
+    if (toy.codeSnippet) {
+      document.getElementById("toy-snip-col").hidden = false;
+      document.getElementById("toy-snip").textContent = toy.codeSnippet;
+      if (toy.code) document.getElementById("toy-snip-path").innerHTML = "(<code>" + esc(toy.code) + "</code>)";
+    }
+
+    var state = {};
+    var ctrlWrap = document.getElementById("toy-controls"); ctrlWrap.textContent = "";
+    toy.controls.forEach(function (ctrl) {
+      state[ctrl.id] = ctrl.value;
+      var box = document.createElement("div"); box.className = "ctrl";
+      if (ctrl.type === "range") {
+        var valSpan = document.createElement("strong");
+        valSpan.textContent = String(ctrl.value) + (ctrl.unit || "");
+        var lbl = document.createElement("label");
+        lbl.innerHTML = "<span>" + esc(ctrl.label) + "</span>";
+        lbl.appendChild(valSpan);
+        var inp = document.createElement("input");
+        inp.type = "range"; inp.min = ctrl.min != null ? ctrl.min : 0; inp.max = ctrl.max != null ? ctrl.max : 10; inp.value = ctrl.value;
+        inp.addEventListener("input", function () {
+          state[ctrl.id] = Number(inp.value);
+          valSpan.textContent = inp.value + (ctrl.unit || "");
+          renderToy();
+        });
+        box.appendChild(lbl); box.appendChild(inp);
+      } else if (ctrl.type === "toggle") {
+        var tLbl = document.createElement("label"); tLbl.className = "chk-row";
+        var chk = document.createElement("input"); chk.type = "checkbox"; chk.checked = Boolean(ctrl.value);
+        chk.addEventListener("change", function () { state[ctrl.id] = chk.checked; renderToy(); });
+        tLbl.appendChild(chk);
+        var txt = document.createElement("span"); txt.textContent = ctrl.label;
+        tLbl.appendChild(txt);
+        box.appendChild(tLbl);
+      } else if (ctrl.type === "select") {
+        var sLbl = document.createElement("label"); sLbl.textContent = ctrl.label;
+        var sel = document.createElement("select");
+        (ctrl.options || []).forEach(function (opt) {
+          var o = document.createElement("option"); o.value = opt; o.textContent = opt;
+          if (opt === ctrl.value) o.selected = true;
+          sel.appendChild(o);
+        });
+        sel.addEventListener("change", function () { state[ctrl.id] = sel.value; renderToy(); });
+        box.appendChild(sLbl); box.appendChild(sel);
+      }
+      ctrlWrap.appendChild(box);
+    });
+
+    function matchWhen(when) {
+      if (!when) return true;
+      var keys = Object.keys(when);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i], cond = when[k], cur = state[k];
+        if (cond && typeof cond === "object") {
+          if (cond.eq !== undefined && cur !== cond.eq) return false;
+          if (cond.lt !== undefined && !(cur < cond.lt)) return false;
+          if (cond.lte !== undefined && !(cur <= cond.lte)) return false;
+          if (cond.gt !== undefined && !(cur > cond.gt)) return false;
+          if (cond.gte !== undefined && !(cur >= cond.gte)) return false;
+        } else if (cur !== cond) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function renderToy() {
+      var chosen = toy.outcomes[toy.outcomes.length - 1];
+      for (var i = 0; i < toy.outcomes.length; i++) {
+        if (matchWhen(toy.outcomes[i].when)) { chosen = toy.outcomes[i]; break; }
+      }
+      renderTiles(document.getElementById("toy-visual"), chosen.visual || []);
+      document.getElementById("toy-explain").textContent = chosen.explain || "";
+      highlightException(chosen.triggerException || null);
+      var hasGrid = Boolean(chosen.data || toy.codeSnippet);
+      document.getElementById("toy-code-grid").hidden = !hasGrid;
+      document.getElementById("toy-json-col").hidden = !chosen.data;
+      document.getElementById("toy-json").textContent = chosen.data ? JSON.stringify(chosen.data, null, 2) : "";
+    }
+    renderToy();
+  }
+
+  // Step-by-step walkthrough
+  function stopPlay() { if (timer) { clearInterval(timer); timer = null; } document.getElementById("btn-play").textContent = "▶ Play"; }
+
+  function renderStep() {
+    var st = steps[idx]; if (!st) return;
+    document.getElementById("step-title").textContent = st.title || ("Step " + (idx + 1));
+    document.getElementById("step-code").innerHTML = st.code ? "Source: <code>" + esc(st.code) + "</code>" : "";
+    document.getElementById("step-what").textContent = st.what || "";
+    var exBox = document.getElementById("example-box");
+    exBox.hidden = !st.example;
+    exBox.innerHTML = st.example ? "<strong>💡 Example:</strong> " + esc(st.example) : "";
+
+    renderTiles(document.getElementById("visual-mount"), st.visual || []);
+
+    var hasJson = Boolean(st.data), hasSnip = Boolean(st.codeSnippet);
+    document.getElementById("step-code-grid").hidden = !(hasJson || hasSnip);
+    document.getElementById("step-json-col").hidden = !hasJson;
+    document.getElementById("step-snip-col").hidden = !hasSnip;
+    document.getElementById("json-mount").textContent = hasJson ? JSON.stringify(st.data, null, 2) : "";
+    document.getElementById("snip-mount").textContent = hasSnip ? st.codeSnippet : "";
+
+    var dots = document.getElementById("step-dots"); dots.textContent = "";
+    steps.forEach(function (_, i) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "dot"; b.textContent = String(i + 1);
+      b.setAttribute("aria-pressed", String(i === idx));
+      b.addEventListener("click", function () { stopPlay(); idx = i; renderStep(); });
+      dots.appendChild(b);
+    });
+    document.getElementById("btn-prev").disabled = idx === 0;
+    document.getElementById("btn-next").disabled = idx >= steps.length - 1;
+  }
+
+  document.getElementById("btn-reset").addEventListener("click", function () { stopPlay(); idx = 0; renderStep(); });
+  document.getElementById("btn-prev").addEventListener("click", function () { stopPlay(); if (idx > 0) { idx--; renderStep(); } });
+  document.getElementById("btn-next").addEventListener("click", function () { stopPlay(); if (idx < steps.length - 1) { idx++; renderStep(); } });
+  document.getElementById("btn-play").addEventListener("click", function () {
+    if (timer) { stopPlay(); return; }
+    document.getElementById("btn-play").textContent = "⏸ Pause";
+    if (idx >= steps.length - 1) { idx = 0; renderStep(); }
+    timer = setInterval(function () { if (idx < steps.length - 1) { idx++; renderStep(); } else { stopPlay(); } }, 1600);
+  });
+
+  renderStep();
+})();
+</script>
+</body>
+</html>
