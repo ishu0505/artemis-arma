@@ -3,6 +3,7 @@ pub mod install;
 pub mod ipc;
 pub mod model;
 pub mod paths;
+pub mod radar;
 pub mod service;
 mod store;
 pub mod tui;

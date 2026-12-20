@@ -1,4 +1,8 @@
-use crate::{Result, ipc::control_request_args};
+use crate::{
+    Result,
+    ipc::control_request_args,
+    radar::{RADAR_INTERVAL, RadarProcess, RadarScanner, deduplicate_radar},
+};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute,
@@ -21,6 +25,20 @@ use std::{
 
 const DELAY_STEPS_MS: &[u64] = &[5, 200, 500, 2000, 5000];
 const POLL_INTERVAL: Duration = Duration::from_millis(120);
+const UNHOOKED_READONLY_MSG: &str =
+    "unhooked process (read-only) — run a command in the agent first";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowSelection {
+    Tracked(i64),
+    Unhooked(u32),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VisibleRow<'a> {
+    Tracked(&'a SessionSnapshot),
+    Unhooked(&'a RadarProcess),
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Tab {
@@ -87,10 +105,13 @@ pub struct TuiState {
     pub daemon_online: bool,
     pub banner: Option<String>,
     pub sessions: Vec<SessionSnapshot>,
+    pub radar_processes: Vec<RadarProcess>,
+    cached_unhooked: Vec<RadarProcess>,
     pub pending: Vec<PendingSnapshot>,
     pub rules: Vec<RuleSnapshot>,
     pub history: Vec<HistorySnapshot>,
-    pub selected_session_id: Option<i64>,
+    pub selected_row: Option<RowSelection>,
+    pub selected_row_before_filter: Option<RowSelection>,
     pub active_tab: Tab,
     pub filter: String,
     pub filter_before_edit: String,
@@ -106,10 +127,13 @@ impl TuiState {
             daemon_online: false,
             banner: None,
             sessions: Vec::new(),
+            radar_processes: Vec::new(),
+            cached_unhooked: Vec::new(),
             pending: Vec::new(),
             rules: Vec::new(),
             history: Vec::new(),
-            selected_session_id: None,
+            selected_row: None,
+            selected_row_before_filter: None,
             active_tab: Tab::Pending,
             filter: initial_filter.unwrap_or_default(),
             filter_before_edit: String::new(),
@@ -138,23 +162,77 @@ impl TuiState {
             .collect()
     }
 
+    /// Return deduplicated, filter-matched unhooked processes without filesystem I/O.
+    pub fn unhooked_processes(&self) -> Vec<&RadarProcess> {
+        let needle = self.filter.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.cached_unhooked.iter().collect();
+        }
+        self.cached_unhooked
+            .iter()
+            .filter(|p| {
+                p.scope.to_string_lossy().to_ascii_lowercase().contains(&needle)
+                    || p.provider.to_ascii_lowercase().contains(&needle)
+                    || "unhooked".contains(&needle)
+                    || p.branch
+                        .as_deref()
+                        .is_some_and(|b| b.to_ascii_lowercase().contains(&needle))
+            })
+            .collect()
+    }
+
+    fn recompute_unhooked(&mut self) {
+        let live_tracked: Vec<(&str, &str)> = self
+            .sessions
+            .iter()
+            .filter(|s| s.live)
+            .map(|s| (s.provider.as_str(), s.scope.as_str()))
+            .collect();
+        self.cached_unhooked = deduplicate_radar(&self.radar_processes, &live_tracked)
+            .into_iter()
+            .cloned()
+            .collect();
+    }
+
+    /// Combined ordered table rows: tracked daemon sessions first, then read-only unhooked processes.
+    pub fn visible_rows(&self) -> Vec<VisibleRow<'_>> {
+        let mut rows: Vec<VisibleRow<'_>> = self
+            .filtered_sessions()
+            .into_iter()
+            .map(VisibleRow::Tracked)
+            .collect();
+        rows.extend(
+            self.unhooked_processes()
+                .into_iter()
+                .map(VisibleRow::Unhooked),
+        );
+        rows
+    }
+
     pub fn selected_index(&self) -> Option<usize> {
-        let visible = self.filtered_sessions();
+        let visible = self.visible_rows();
         if visible.is_empty() {
             return None;
         }
-        if let Some(target_id) = self.selected_session_id
-            && let Some(pos) = visible.iter().position(|s| s.id == target_id)
+        if let Some(target) = self.selected_row
+            && let Some(pos) = visible.iter().position(|row| row_selection(row) == target)
         {
             return Some(pos);
         }
         Some(0)
     }
 
-    pub fn selected_session(&self) -> Option<&SessionSnapshot> {
-        let visible = self.filtered_sessions();
+    pub fn selected_visible_row(&self) -> Option<VisibleRow<'_>> {
+        let visible = self.visible_rows();
         let idx = self.selected_index()?;
-        Some(visible[idx])
+        Some(visible[idx].clone())
+    }
+
+    pub fn selected_session(&self) -> Option<&SessionSnapshot> {
+        match self.selected_visible_row()? {
+            VisibleRow::Tracked(session) => Some(session),
+            VisibleRow::Unhooked(_) => None,
+        }
     }
 
     /// Pending countdown for the currently selected session (single source of truth for UI and `c`).
@@ -164,18 +242,31 @@ impl TuiState {
     }
 
     pub fn sync_selection(&mut self) {
-        self.selected_session_id = self.selected_session().map(|s| s.id);
+        if self.input_mode == InputMode::Filter {
+            return;
+        }
+        self.selected_row = self
+            .selected_visible_row()
+            .as_ref()
+            .map(row_selection);
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        let visible = self.filtered_sessions();
+        let visible = self.visible_rows();
         if visible.is_empty() {
-            self.selected_session_id = None;
+            self.selected_row = None;
             return;
         }
         let current = self.selected_index().unwrap_or(0) as isize;
         let next = (current + delta).clamp(0, (visible.len() - 1) as isize) as usize;
-        self.selected_session_id = Some(visible[next].id);
+        self.selected_row = Some(row_selection(&visible[next]));
+    }
+
+    /// Replace the cached OS radar process list and preserve current row selection.
+    pub fn apply_radar(&mut self, processes: Vec<RadarProcess>) {
+        self.radar_processes = processes;
+        self.recompute_unhooked();
+        self.sync_selection();
     }
 
     pub fn apply_status_json(&mut self, raw: &str) -> Result<()> {
@@ -196,6 +287,7 @@ impl TuiState {
             .map(|rows| rows.iter().filter_map(parse_pending).collect())
             .unwrap_or_default();
         self.daemon_online = true;
+        self.recompute_unhooked();
         self.sync_selection();
         Ok(())
     }
@@ -271,10 +363,14 @@ pub fn run_tui(control_socket: &Path, initial_filter: Option<String>) -> Result<
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     let mut state = TuiState::new(initial_filter);
+    let mut radar = RadarScanner::spawn(RADAR_INTERVAL);
     refresh(&mut state, control_socket);
     let mut last_poll = Instant::now();
 
     loop {
+        if let Some(processes) = radar.take_latest() {
+            state.apply_radar(processes);
+        }
         terminal.draw(|frame| render(frame, &state))?;
         let timeout = POLL_INTERVAL.saturating_sub(last_poll.elapsed());
         if event::poll(timeout)?
@@ -293,6 +389,13 @@ pub fn run_tui(control_socket: &Path, initial_filter: Option<String>) -> Result<
         }
     }
     Ok(())
+}
+
+fn row_selection(row: &VisibleRow<'_>) -> RowSelection {
+    match row {
+        VisibleRow::Tracked(session) => RowSelection::Tracked(session.id),
+        VisibleRow::Unhooked(process) => RowSelection::Unhooked(process.pid),
+    }
 }
 
 fn refresh(state: &mut TuiState, socket: &Path) {
@@ -314,7 +417,8 @@ fn refresh(state: &mut TuiState, socket: &Path) {
             state.pending.clear();
             state.rules.clear();
             state.history.clear();
-            state.selected_session_id = None;
+            state.recompute_unhooked();
+            state.sync_selection();
             state.banner = Some("daemon offline — start with `artemis-arma daemon`".into());
             return;
         }
@@ -356,11 +460,13 @@ fn handle_filter_key(state: &mut TuiState, key: KeyEvent) -> bool {
     match key.code {
         KeyCode::Enter => {
             state.filter = state.input_buffer.clone();
+            state.selected_row_before_filter = None;
             state.input_mode = InputMode::Normal;
             state.sync_selection();
         }
         KeyCode::Esc => {
             state.filter = state.filter_before_edit.clone();
+            state.selected_row = state.selected_row_before_filter.take();
             state.input_buffer.clear();
             state.input_mode = InputMode::Normal;
             state.sync_selection();
@@ -424,6 +530,7 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
         KeyCode::Char('3') => state.active_tab = Tab::History,
         KeyCode::Char('/') => {
             state.filter_before_edit = state.filter.clone();
+            state.selected_row_before_filter = state.selected_row;
             state.input_buffer = state.filter.clone();
             state.input_mode = InputMode::Filter;
         }
@@ -433,15 +540,22 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
                 state.sync_selection();
             }
         }
-        KeyCode::Char('r') => {
-            if let Some(session) = state.selected_session().cloned() {
-                state.rename_target_id = Some(session.id);
-                state.input_buffer = session.name;
+        KeyCode::Char('r') => match state.selected_visible_row() {
+            Some(VisibleRow::Tracked(session)) => {
+                let id = session.id;
+                let name = session.name.clone();
+                state.rename_target_id = Some(id);
+                state.input_buffer = name;
                 state.input_mode = InputMode::Rename;
             }
-        }
-        KeyCode::Char('m') => {
-            if let Some(session) = state.selected_session().cloned() {
+            Some(VisibleRow::Unhooked(_)) => {
+                state.banner = Some(UNHOOKED_READONLY_MSG.into());
+            }
+            None => {}
+        },
+        KeyCode::Char('m') => match state.selected_visible_row() {
+            Some(VisibleRow::Tracked(session)) => {
+                let session = session.clone();
                 if !session.live {
                     state.banner = Some(format!("session #{} is not live", session.id));
                 } else {
@@ -455,30 +569,45 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
                     send_action(state, socket, &args);
                 }
             }
-        }
+            Some(VisibleRow::Unhooked(_)) => {
+                state.banner = Some(UNHOOKED_READONLY_MSG.into());
+            }
+            None => {}
+        },
         KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char('-') => {
             let increase = !matches!(key.code, KeyCode::Char('-'));
-            if let Some(session) = state.selected_session().cloned() {
-                if !session.live {
-                    state.banner = Some(format!("session #{} is not live", session.id));
-                } else {
-                    let delay = step_delay(session.delay_ms, increase);
-                    let args = vec![
-                        "mode".into(),
-                        session.id.to_string(),
-                        session.active_mode,
-                        delay.to_string(),
-                    ];
-                    send_action(state, socket, &args);
+            match state.selected_visible_row() {
+                Some(VisibleRow::Tracked(session)) => {
+                    let session = session.clone();
+                    if !session.live {
+                        state.banner = Some(format!("session #{} is not live", session.id));
+                    } else {
+                        let delay = step_delay(session.delay_ms, increase);
+                        let args = vec![
+                            "mode".into(),
+                            session.id.to_string(),
+                            session.active_mode,
+                            delay.to_string(),
+                        ];
+                        send_action(state, socket, &args);
+                    }
                 }
+                Some(VisibleRow::Unhooked(_)) => {
+                    state.banner = Some(UNHOOKED_READONLY_MSG.into());
+                }
+                None => {}
             }
         }
-        KeyCode::Char('o') => {
-            if let Some(session) = state.selected_session().cloned() {
+        KeyCode::Char('o') => match state.selected_visible_row() {
+            Some(VisibleRow::Tracked(session)) => {
                 let args = vec!["off".into(), session.id.to_string()];
                 send_action(state, socket, &args);
             }
-        }
+            Some(VisibleRow::Unhooked(_)) => {
+                state.banner = Some(UNHOOKED_READONLY_MSG.into());
+            }
+            None => {}
+        },
         KeyCode::Char('X') => {
             let args = vec!["off".into(), "all".into()];
             send_action(state, socket, &args);
@@ -540,6 +669,7 @@ pub fn render(frame: &mut Frame, state: &TuiState) {
 
 fn render_header(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiState) {
     let live_count = state.sessions.iter().filter(|s| s.live).count();
+    let unhooked_count = state.unhooked_processes().len();
     let status_span = if state.daemon_online {
         Span::styled("● daemon ok", Style::default().fg(Color::Green))
     } else {
@@ -555,13 +685,19 @@ fn render_header(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiStat
             "   Live: {live_count}   Pending: {}   ",
             state.pending.len()
         )),
-        Span::styled(
-            "[X] OFF ALL",
-            Style::default()
-                .fg(Color::Red)
-                .add_modifier(Modifier::BOLD),
-        ),
     ];
+    if unhooked_count > 0 {
+        spans.push(Span::styled(
+            format!("Unhooked: {unhooked_count}   "),
+            Style::default().fg(Color::Gray),
+        ));
+    }
+    spans.push(Span::styled(
+        "[X] OFF ALL",
+        Style::default()
+            .fg(Color::Red)
+            .add_modifier(Modifier::BOLD),
+    ));
     if !state.filter.is_empty() {
         spans.push(Span::styled(
             format!("   Filter: {}", state.filter),
@@ -583,30 +719,50 @@ fn render_header(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiStat
 }
 
 fn render_sessions(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiState) {
-    let visible = state.filtered_sessions();
+    let visible = state.visible_rows();
+    let mut tracked_count = 0usize;
+    let mut unhooked_count = 0usize;
     let rows: Vec<Row> = visible
         .iter()
-        .map(|s| {
-            let mode_color = match s.active_mode.as_str() {
-                "all" => Color::Yellow,
-                "whitelist" => Color::Green,
-                _ => Color::Gray,
-            };
-            let branch = s.branch.as_deref().unwrap_or("-");
-            let live_badge = if s.live { "live" } else { "idle" };
-            Row::new(vec![
-                Cell::from(format!("#{}", s.id)),
-                Cell::from(s.provider.clone()),
-                Cell::from(s.name.clone()),
-                Cell::from(format!("{} ({branch})", s.scope)),
-                Cell::from(live_badge),
-                Cell::from(Span::styled(
-                    s.active_mode.clone(),
-                    Style::default().fg(mode_color),
-                )),
-                Cell::from(format!("{}ms", s.delay_ms)),
-                Cell::from(s.pending.to_string()),
-            ])
+        .map(|row| match row {
+            VisibleRow::Tracked(s) => {
+                tracked_count += 1;
+                let mode_color = match s.active_mode.as_str() {
+                    "all" => Color::Yellow,
+                    "whitelist" => Color::Green,
+                    _ => Color::Gray,
+                };
+                let branch = s.branch.as_deref().unwrap_or("-");
+                let live_badge = if s.live { "live" } else { "idle" };
+                Row::new(vec![
+                    Cell::from(format!("#{}", s.id)),
+                    Cell::from(s.provider.clone()),
+                    Cell::from(s.name.clone()),
+                    Cell::from(format!("{} ({branch})", s.scope)),
+                    Cell::from(live_badge),
+                    Cell::from(Span::styled(
+                        s.active_mode.clone(),
+                        Style::default().fg(mode_color),
+                    )),
+                    Cell::from(format!("{}ms", s.delay_ms)),
+                    Cell::from(s.pending.to_string()),
+                ])
+            }
+            VisibleRow::Unhooked(proc) => {
+                unhooked_count += 1;
+                let branch = proc.branch.as_deref().unwrap_or("-");
+                Row::new(vec![
+                    Cell::from("-"),
+                    Cell::from(proc.provider.clone()),
+                    Cell::from("waiting for 1st cmd"),
+                    Cell::from(format!("{} ({branch})", proc.scope.display())),
+                    Cell::from("unhooked"),
+                    Cell::from("read-only"),
+                    Cell::from("-"),
+                    Cell::from("-"),
+                ])
+                .style(Style::default().fg(Color::Gray))
+            }
         })
         .collect();
 
@@ -615,25 +771,27 @@ fn render_sessions(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiSt
     ])
     .style(Style::default().add_modifier(Modifier::BOLD));
 
+    let title = if unhooked_count > 0 {
+        format!("Sessions ({tracked_count} tracked, {unhooked_count} unhooked)")
+    } else {
+        format!("Tracked Sessions ({tracked_count})")
+    };
+
     let table = Table::new(
         rows,
         [
             Constraint::Length(5),
             Constraint::Length(8),
-            Constraint::Length(18),
+            Constraint::Length(19),
             Constraint::Min(24),
-            Constraint::Length(6),
+            Constraint::Length(9),
             Constraint::Length(10),
             Constraint::Length(8),
             Constraint::Length(5),
         ],
     )
     .header(header)
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(format!("Tracked Sessions ({})", visible.len())),
-    )
+    .block(Block::default().borders(Borders::ALL).title(title))
     .row_highlight_style(
         Style::default()
             .bg(Color::DarkGray)
@@ -681,6 +839,19 @@ fn render_bottom(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiStat
 }
 
 fn render_pending(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiState) {
+    if let Some(VisibleRow::Unhooked(proc)) = state.selected_visible_row() {
+        let msg = format!(
+            "Unhooked {} process (pid {}) in {} — read-only, waiting for first command/hook before controls are enabled.",
+            proc.provider,
+            proc.pid,
+            proc.scope.display()
+        );
+        let info = Paragraph::new(msg)
+            .style(Style::default().fg(Color::Gray))
+            .block(Block::default().borders(Borders::ALL));
+        frame.render_widget(info, area);
+        return;
+    }
     let Some(first) = state.active_pending() else {
         let msg = if state.pending.is_empty() {
             "No active countdowns. Press `m` on a live session to enable whitelist/all mode."
