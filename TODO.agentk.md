@@ -1,6 +1,6 @@
 # Todo
 
-Next ID: 6
+Next ID: 7
 
 ## T-001: Review and approve the design with the human
 
@@ -62,3 +62,14 @@ Refs: `PLAN.agentk.md`, `src/install.rs`, `src/paths.rs`, `src/main.rs`, `tests/
 Add the multi-session status/countdown control. Validate all three CLI adapters and optional agent-kit integration. Defer desktop integrations until after the CLI release. Validate installation and CLI behavior on macOS, Omarchy Linux, Fedora Linux and Ubuntu Linux. Provide standalone executables, with an optional macOS background service. Offer Simple and, once implemented on the target platform, Protected as per-machine installation profiles. Provide uninstall on every supported platform, disabling Artemis and removing only its own files and hook entries. Offer configuration removal and handle ten-day history retention. Document provider constraints and installation packaging.
 
 Progress: implemented background `daemon`, remote CLI controls (`status`, `watch`, `mode`, `off`, `rule`, `history`, `stop`), XDG/macOS user paths, and cross-platform `install`/`uninstall` (macOS launchd + Linux systemd user unit, preserving existing hooks, install manifest). Remaining: live validation on Fedora and Omarchy Linux, and the deferred Protected profile.
+
+## T-006: Build interactive terminal dashboard (TUI) for tracked agents
+
+Category: task
+Status: doing
+Priority: high
+Added: 2026-12-21
+From: user idea
+Refs: `src/main.rs`, `src/ipc.rs`, `src/service.rs`, `PLAN.agentk.md`
+
+Deferred high-priority follow-up after initial macOS/Fedora/Omarchy CLI validation. Add an interactive `artemis-arma ui` (or `tui`) terminal dashboard (e.g. `ratatui` + `crossterm`) backed by a JSON `status-json` / `history-json` control endpoint over `control.sock`. Show live sessions, git branches, active countdown bars, pending requests, rules and recent history, with single-key controls to switch modes (`native`/`whitelist`/`all`), adjust delay, cancel a pending countdown, rename sessions, and trigger emergency `off all`.
