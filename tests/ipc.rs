@@ -351,7 +351,27 @@ fn discovery_reuses_parent_session_in_subdirectory_and_honors_revoke() -> Result
     let repo_root = root();
     let subdir = repo_root.join("src");
 
-    // 1. First discovery hook registers session in Native mode.
+    // 1. Unregistered session hook falls back without auto-registering; explicit register-hook opts in.
+    let unreg = fixture.connect(
+        0,
+        &token,
+        &format!(
+            "hook\tclaude\tsubdir-sess\treq-0\tBash\tshell\tgit\tgit:status\teligible\t{}",
+            repo_root.display()
+        ),
+    )?;
+    fixture.poll(0)?;
+    assert_eq!(reply(unreg)?, "FALLBACK\tinvalid-or-unauthorized\n");
+    assert_eq!(fixture.service.status(fixture.now)?.len(), 0);
+
+    let reg = fixture.connect(
+        0,
+        &token,
+        &format!("register-hook\tclaude\tsubdir-sess\t{}", repo_root.display()),
+    )?;
+    fixture.poll(0)?;
+    assert!(reply(reg)?.starts_with("OK\tregistered\t"));
+
     let first = fixture.connect(
         0,
         &token,

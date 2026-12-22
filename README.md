@@ -153,7 +153,7 @@ Artemis uses each CLI's official hook interface and preserves all your existing 
 | **Antigravity** (`agy`) | `~/.gemini/config/hooks.json` (`PreToolUse`) | Uses `auto_approve` for eligible default prompts; `strict` mode stays authoritative. |
 | **Codex** (`codex`) | `~/.codex/hooks.json` (`PermissionRequest`) | Codex requires you to review and trust the hook once in its interactive hook browser. |
 
-**How sessions appear:** The first time a running CLI triggers its hook, Artemis automatically discovers that exact `(agent, session_id, git_root)` in `native` mode (never auto-approving it). Once it appears in `artemis-arma ui` or `artemis-arma status`, you decide whether to enable `whitelist` or `all` mode for that session.
+**How sessions appear (opt-in only):** Artemis does **not** spam your dashboard with every open terminal, subagent, or `--yolo` / `--dangerously-skip-permissions` session. To track a specific session, type **`/artemis`** (or **`/artemis my-label`**) inside that Claude Code, Codex, or Antigravity session. It registers in `native` mode so you can enable `whitelist`/`all` mode or click **Remove** (`d` in TUI) whenever you're done.
 
 ---
 

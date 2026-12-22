@@ -11,6 +11,11 @@ use std::{
 const LAUNCHD_LABEL: &str = "io.artemis-arma.daemon";
 const AGY_HOOK_KEY: &str = "artemis-arma";
 const HOOK_TIMEOUT_SECS: u64 = 70;
+const REGISTER_TIMEOUT_SECS: u64 = 10;
+const CLAUDE_ARTEMIS_CMD_BODY: &str = "\
+<!-- artemis-arma-managed -->
+Acknowledge in one short sentence that this session is now registered with Artemis Arma. Do not run any tools or commands.
+";
 
 #[derive(Clone, Debug)]
 pub struct InstallOptions {
@@ -75,6 +80,9 @@ pub fn install(paths: &UserPaths, options: &InstallOptions) -> Result<Vec<String
     for provider in &options.providers {
         let config_path = provider_config_path(paths, provider)?;
         wire_provider_hook(provider, &config_path, &installed_binary)?;
+        if provider == "claude" {
+            install_claude_command(&paths.claude_artemis_command())?;
+        }
         notes.push(format!(
             "{provider} hook wired: {}",
             config_path.display()
@@ -203,6 +211,12 @@ pub fn uninstall(paths: &UserPaths, options: &UninstallOptions) -> Result<Vec<St
             ));
         }
     }
+    if remove_claude_command(&paths.claude_artemis_command())? {
+        notes.push(format!(
+            "removed Artemis slash command: {}",
+            paths.claude_artemis_command().display()
+        ));
+    }
 
     let cap_file = paths.hook_capability_file();
     if cap_file.exists() {
@@ -250,9 +264,11 @@ pub fn uninstall(paths: &UserPaths, options: &UninstallOptions) -> Result<Vec<St
     Ok(notes)
 }
 
-/// Wire only the Artemis hook entry for one provider, preserving all existing hooks and settings.
+/// Wire only the Artemis hook entries for one provider, preserving all existing hooks and settings.
 pub fn wire_provider_hook(provider: &str, config_path: &Path, binary: &Path) -> Result<()> {
-    let command = format!("{} hook {provider}", shell_quote(&binary.to_string_lossy()));
+    let quoted_bin = shell_quote(&binary.to_string_lossy());
+    let perm_command = format!("{quoted_bin} hook {provider}");
+    let reg_command = format!("{quoted_bin} hook-register {provider}");
     if let Some(parent) = config_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -261,14 +277,26 @@ pub fn wire_provider_hook(provider: &str, config_path: &Path, binary: &Path) -> 
         "claude" | "codex" => {
             let hooks = ensure_object(&mut root, "hooks")?;
             let entries = ensure_array(hooks, "PermissionRequest")?;
-            prune_artemis_permission_entries(entries, provider);
+            prune_artemis_hook_entries(entries, provider);
             entries.push(json!({
                 "matcher": "Bash",
                 "hooks": [
                     {
                         "type": "command",
-                        "command": command,
+                        "command": perm_command,
                         "timeout": HOOK_TIMEOUT_SECS
+                    }
+                ]
+            }));
+            let prompt_entries = ensure_array(hooks, "UserPromptSubmit")?;
+            prune_artemis_hook_entries(prompt_entries, provider);
+            prompt_entries.push(json!({
+                "matcher": "*",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": reg_command,
+                        "timeout": REGISTER_TIMEOUT_SECS
                     }
                 ]
             }));
@@ -277,13 +305,25 @@ pub fn wire_provider_hook(provider: &str, config_path: &Path, binary: &Path) -> 
             root.insert(
                 AGY_HOOK_KEY.into(),
                 json!({
+                    "PreInvocation": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": reg_command,
+                                    "timeout": REGISTER_TIMEOUT_SECS
+                                }
+                            ]
+                        }
+                    ],
                     "PreToolUse": [
                         {
                             "matcher": "run_command",
                             "hooks": [
                                 {
                                     "type": "command",
-                                    "command": command,
+                                    "command": perm_command,
                                     "timeout": HOOK_TIMEOUT_SECS
                                 }
                             ]
@@ -297,7 +337,7 @@ pub fn wire_provider_hook(provider: &str, config_path: &Path, binary: &Path) -> 
     write_json_pretty(config_path, &Value::Object(root))
 }
 
-/// Remove only the Artemis hook entry for one provider; returns true if anything was removed.
+/// Remove only the Artemis hook entries for one provider; returns true if anything was removed.
 pub fn unwire_provider_hook(provider: &str, config_path: &Path) -> Result<bool> {
     if !config_path.exists() {
         return Ok(false);
@@ -308,13 +348,15 @@ pub fn unwire_provider_hook(provider: &str, config_path: &Path) -> Result<bool> 
             let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
                 return Ok(false);
             };
-            let Some(entries) = hooks
-                .get_mut("PermissionRequest")
-                .and_then(Value::as_array_mut)
-            else {
-                return Ok(false);
-            };
-            prune_artemis_permission_entries(entries, provider)
+            let mut removed = false;
+            for event in ["PermissionRequest", "UserPromptSubmit"] {
+                if let Some(entries) = hooks.get_mut(event).and_then(Value::as_array_mut)
+                    && prune_artemis_hook_entries(entries, provider)
+                {
+                    removed = true;
+                }
+            }
+            removed
         }
         "agy" => root.remove(AGY_HOOK_KEY).is_some(),
         _ => return Err(format!("unsupported provider: {provider}").into()),
@@ -503,7 +545,27 @@ fn install_binary(source: &Path, target: &Path) -> Result<PathBuf> {
     Ok(target.canonicalize()?)
 }
 
-fn prune_artemis_permission_entries(entries: &mut Vec<Value>, provider: &str) -> bool {
+fn install_claude_command(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, CLAUDE_ARTEMIS_CMD_BODY)?;
+    Ok(())
+}
+
+fn remove_claude_command(path: &Path) -> Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let content = fs::read_to_string(path).unwrap_or_default();
+    if content.contains("<!-- artemis-arma-managed -->") {
+        fs::remove_file(path)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn prune_artemis_hook_entries(entries: &mut Vec<Value>, provider: &str) -> bool {
     let mut changed = false;
     entries.retain_mut(|entry| {
         let Some(hooks) = entry.get_mut("hooks").and_then(Value::as_array_mut) else {
@@ -526,15 +588,19 @@ fn prune_artemis_permission_entries(entries: &mut Vec<Value>, provider: &str) ->
 
 fn is_artemis_hook_command(command: &str, provider: &str) -> bool {
     let trimmed = command.trim();
-    let suffix = format!(" hook {provider}");
-    let Some(prefix) = trimmed.strip_suffix(&suffix) else {
-        return false;
-    };
-    let unquoted = prefix
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-        .unwrap_or(prefix);
-    unquoted == "artemis-arma" || unquoted.ends_with("/artemis-arma")
+    for verb in ["hook", "hook-register"] {
+        let suffix = format!(" {verb} {provider}");
+        if let Some(prefix) = trimmed.strip_suffix(&suffix) {
+            let unquoted = prefix
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .unwrap_or(prefix);
+            if unquoted == "artemis-arma" || unquoted.ends_with("/artemis-arma") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn shell_quote(value: &str) -> String {

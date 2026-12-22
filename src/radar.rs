@@ -34,6 +34,8 @@ const EXCLUDED_SUBCOMMANDS: &[&str] = &[
     "-V",
     "--help",
     "-h",
+    "--dangerously-skip-permissions",
+    "--yolo",
 ];
 
 const RUNTIME_EVAL_FLAGS: &[&str] = &["-e", "--eval", "-p", "--print", "-c", "--check", "eval"];

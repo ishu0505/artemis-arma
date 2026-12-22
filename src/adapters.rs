@@ -14,6 +14,88 @@ pub struct HookRequest {
     pub request: Request,
 }
 
+/// Normalized opt-in `/artemis [name]` registration trigger (never retains raw prompt text).
+#[derive(Debug, Eq, PartialEq)]
+pub struct RegisterTrigger {
+    pub provider: String,
+    pub provider_id: String,
+    pub cwd: PathBuf,
+    pub name: Option<String>,
+}
+
+/// Parse a `UserPromptSubmit` (`claude`/`codex`) or `PreInvocation` (`agy`) payload for `/artemis [name]`.
+/// Returns `Ok(None)` when the prompt is not an opt-in trigger.
+pub fn decode_register_trigger(provider: &str, input: &[u8]) -> Result<Option<RegisterTrigger>> {
+    if input.len() > MAX_HOOK_BYTES {
+        return Err("hook input too large".into());
+    }
+    let payload: Value = serde_json::from_slice(input)?;
+    let (provider_id, prompt) = match provider {
+        "codex" | "claude" => {
+            if field(&payload, "hook_event_name")? != "UserPromptSubmit" {
+                return Ok(None);
+            }
+            let prompt = payload
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            (field(&payload, "session_id")?, prompt)
+        }
+        "agy" => {
+            if field(&payload, "hookEventName")? != "PreInvocation" {
+                return Ok(None);
+            }
+            let prompt = payload
+                .get("userPrompt")
+                .or_else(|| payload.get("prompt"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            (field(&payload, "conversationId")?, prompt)
+        }
+        _ => return Err("unknown provider".into()),
+    };
+    let Some(name) = parse_artemis_trigger(prompt) else {
+        return Ok(None);
+    };
+    validate_label(provider_id)?;
+    let cwd = PathBuf::from(field(&payload, "cwd")?);
+    if !cwd.is_absolute() {
+        return Err("cwd must be absolute".into());
+    }
+    Ok(Some(RegisterTrigger {
+        provider: provider.into(),
+        provider_id: provider_id.into(),
+        cwd,
+        name,
+    }))
+}
+
+fn parse_artemis_trigger(prompt: &str) -> Option<Option<String>> {
+    let trimmed = prompt.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower == "/artemis" {
+        ""
+    } else if lower.starts_with("/artemis ") || lower.starts_with("/artemis\t") {
+        trimmed["/artemis".len()..].trim()
+    } else if lower == "artemis:track" {
+        ""
+    } else if lower.starts_with("artemis:track ") || lower.starts_with("artemis:track\t") {
+        trimmed["artemis:track".len()..].trim()
+    } else {
+        return None;
+    };
+    if rest.is_empty() {
+        return Some(None);
+    }
+    let clean: String = rest
+        .chars()
+        .filter(|c| !c.is_control() && *c != '\t')
+        .take(80)
+        .collect();
+    let clean = clean.trim().to_owned();
+    Some((!clean.is_empty()).then_some(clean))
+}
+
 /// Normalize a provider event without retaining the raw command, prompt or tool arguments.
 pub fn decode_hook(provider: &str, input: &[u8]) -> Result<HookRequest> {
     if input.len() > MAX_HOOK_BYTES {

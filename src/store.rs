@@ -196,6 +196,18 @@ impl Store {
         Ok(())
     }
 
+    pub fn delete_session(&mut self, id: i64) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM history WHERE session_id=?1", params![id])?;
+        tx.execute("DELETE FROM rules WHERE scope=?1", params![id])?;
+        let deleted = tx.execute("DELETE FROM sessions WHERE id=?1", params![id])?;
+        if deleted != 1 {
+            return Err("unknown session".into());
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn metadata(&self, id: i64, field: &str, value: Option<&str>) -> Result<()> {
         let sql = match field {
             "terminal" => "UPDATE sessions SET terminal=?1 WHERE id=?2",

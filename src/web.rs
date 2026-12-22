@@ -444,6 +444,8 @@ fn route_request(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {
         ("POST", "/api/off-all") => handle_control(ctx, &["off".into(), "all".into()]),
         ("POST", "/api/cancel") => handle_post_cancel(req, ctx),
         ("POST", "/api/rename") => handle_post_rename(req, ctx),
+        ("POST", "/api/deregister") => handle_post_deregister(req, ctx),
+        ("POST", "/api/deregister-idle") => handle_post_deregister_idle(ctx),
         ("POST", "/api/pin") => handle_post_pin(req, ctx),
         ("POST", "/api/rule/add") => handle_post_rule_add(req, ctx),
         ("POST", "/api/rule/remove") => handle_post_rule_remove(req, ctx),
@@ -620,6 +622,32 @@ fn handle_post_rename(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {
         return HttpResponse::error(400, "Bad Request", "invalid session name");
     };
     handle_control(ctx, &["rename".into(), id.to_string(), name])
+}
+
+fn handle_post_deregister(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {
+    let Ok(body) = serde_json::from_slice::<Value>(&req.body) else {
+        return HttpResponse::error(400, "Bad Request", "invalid JSON body");
+    };
+    let Some(id) = positive_id(&body, "session_id") else {
+        return HttpResponse::error(400, "Bad Request", "session_id must be a positive integer");
+    };
+    let response = handle_control(ctx, &["deregister".into(), id.to_string()]);
+    if response.status == 200 {
+        if let Some(path) = ctx.pinned_file.as_deref() {
+            if let Ok(updated) = update_pinned_session(path, id, false)
+                && let Ok(mut guard) = ctx.pinned_ids.lock()
+            {
+                *guard = updated;
+            }
+        } else if let Ok(mut guard) = ctx.pinned_ids.lock() {
+            guard.remove(&id);
+        }
+    }
+    response
+}
+
+fn handle_post_deregister_idle(ctx: &WebContext) -> HttpResponse {
+    handle_control(ctx, &["deregister".into(), "idle".into()])
 }
 
 fn handle_post_pin(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {
