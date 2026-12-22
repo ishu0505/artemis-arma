@@ -99,6 +99,10 @@ impl UserPaths {
         self.home_dir.join(".claude/settings.json")
     }
 
+    pub fn claude_artemis_command(&self) -> PathBuf {
+        self.home_dir.join(".claude/commands/artemis.md")
+    }
+
     pub fn codex_hooks(&self) -> PathBuf {
         self.home_dir.join(".codex/hooks.json")
     }

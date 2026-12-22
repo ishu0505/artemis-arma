@@ -280,9 +280,9 @@ fn daemon_auto_discovers_sessions_and_handles_remote_cli_controls() -> Result<()
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     };
 
-    let run_hook = |provider: &str, payload: &Value| -> Result<Value> {
+    let run_hook_cmd = |verb: &str, provider: &str, payload: &Value| -> Result<Value> {
         let mut child = Command::new(&bin)
-            .args(["hook", provider])
+            .args([verb, provider])
             .env("ARTEMIS_DATA_DIR", &data_dir)
             .env("ARTEMIS_RUNTIME_DIR", &runtime_dir)
             .stdin(Stdio::piped())
@@ -298,7 +298,7 @@ fn daemon_auto_discovers_sessions_and_handles_remote_cli_controls() -> Result<()
         Ok(serde_json::from_slice(&output.stdout)?)
     };
 
-    // 1. First hook call auto-discovers each provider session in Native mode (returns fallback {}).
+    // 1. Unsolicited permission hook without `/artemis` opt-in falls back and does NOT register.
     let codex_event = json!({
         "hook_event_name": "PermissionRequest",
         "session_id": "codex-auto-1",
@@ -312,11 +312,29 @@ fn daemon_auto_discovers_sessions_and_handles_remote_cli_controls() -> Result<()
         "cwd": cwd.to_string_lossy(),
         "toolCall": {"id": "call-1", "name": "run_command", "args": {"CommandLine": "git status"}}
     });
-    assert_eq!(run_hook("codex", &codex_event)?, json!({}));
-    assert_eq!(run_hook("agy", &agy_event)?, json!({}));
+    assert_eq!(run_hook_cmd("hook", "codex", &codex_event)?, json!({}));
+    assert_eq!(run_hook_cmd("hook", "agy", &agy_event)?, json!({}));
+    assert!(run_cli(&["status"])?.contains("no sessions registered yet"));
+
+    // 1b. Explicit `/artemis` trigger registers only the opted-in sessions in Native mode.
+    let codex_opt_in = json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "codex-auto-1",
+        "cwd": cwd.to_string_lossy(),
+        "prompt": "/artemis codex-work"
+    });
+    let agy_opt_in = json!({
+        "hookEventName": "PreInvocation",
+        "conversationId": "agy-auto-1",
+        "cwd": cwd.to_string_lossy(),
+        "userPrompt": "/artemis"
+    });
+    assert_eq!(run_hook_cmd("hook-register", "codex", &codex_opt_in)?, json!({}));
+    assert_eq!(run_hook_cmd("hook-register", "agy", &agy_opt_in)?, json!({}));
 
     let status = run_cli(&["status"])?;
     assert!(status.contains("codex codex-auto-1"));
+    assert!(status.contains("codex-work"));
     assert!(status.contains("agy agy-auto-1"));
     assert!(status.contains("mode=native"));
 
@@ -326,7 +344,7 @@ fn daemon_auto_discovers_sessions_and_handles_remote_cli_controls() -> Result<()
     run_cli(&["mode", "2", "whitelist", "10"])?;
 
     // 3. Subsequent hook calls with fresh request IDs get real provider approvals.
-    let codex_approved = run_hook("codex", &codex_event)?;
+    let codex_approved = run_hook_cmd("hook", "codex", &codex_event)?;
     assert_eq!(
         codex_approved,
         json!({
@@ -343,13 +361,17 @@ fn daemon_auto_discovers_sessions_and_handles_remote_cli_controls() -> Result<()
         "toolCall": {"id": "call-2", "name": "run_command", "args": {"CommandLine": "git status"}}
     });
     assert_eq!(
-        run_hook("agy", &agy_event_2)?,
+        run_hook_cmd("hook", "agy", &agy_event_2)?,
         json!({"decision": "auto_approve"})
     );
 
     // 4. Emergency off returns to native fallback immediately.
     run_cli(&["off", "all"])?;
-    assert_eq!(run_hook("codex", &codex_event)?, json!({}));
+    assert_eq!(run_hook_cmd("hook", "codex", &codex_event)?, json!({}));
+
+    // 4b. Deregistering session #2 removes it completely from status.
+    run_cli(&["deregister", "2"])?;
+    assert!(!run_cli(&["status"])?.contains("agy-auto-1"));
 
     // 5. Register a path containing consecutive spaces via remote CLI.
     let spaced_dir = root.join("my  spaced  dir");

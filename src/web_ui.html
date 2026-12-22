@@ -157,7 +157,13 @@ tr.unhooked { color: var(--muted); background: #141720; }
         <button id="view-active" class="tab-btn" type="button">★ Active (0)</button>
         <button id="view-all" class="tab-btn active" type="button">All Sessions (0)</button>
       </div>
-      <span class="mono" style="color:var(--muted)">Star (☆) sessions in All to focus them in Active</span>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer">
+          <input id="show-unhooked" type="checkbox"> Show unhooked
+        </label>
+        <button id="clear-idle" type="button" style="display:none;font-size:12px">Clear Idle</button>
+        <span class="mono" style="color:var(--muted)">Type /artemis inside an agent to register</span>
+      </div>
     </div>
     <div style="overflow-x:auto">
       <table>
@@ -329,22 +335,27 @@ tr.unhooked { color: var(--muted); background: #141720; }
 
     const pinnedSet = new Set(state.pinned_ids || []);
     const allSessions = state.sessions || [];
+    const showUnhooked = el("show-unhooked").checked;
     const activeTotal = allSessions.filter((s) => pinnedSet.has(s.id)).length;
-    const allTotal = allSessions.length + (state.unhooked || []).length;
+    const idleTotal = allSessions.filter((s) => !s.live).length;
+    const visibleUnhookedTotal = showUnhooked ? (state.unhooked || []).length : 0;
+    const allTotal = allSessions.length + visibleUnhookedTotal;
     el("view-active").textContent = "★ Active (" + activeTotal + ")";
     el("view-all").textContent = "All Sessions (" + allTotal + ")";
+    el("clear-idle").style.display = idleTotal > 0 ? "" : "none";
+    el("clear-idle").textContent = "Clear Idle (" + idleTotal + ")";
 
     const sessions = allSessions.filter((s) => {
       if (sessionView === "active" && !pinnedSet.has(s.id)) return false;
       return matchesFilter([s.scope, s.name, s.provider, s.provider_id, s.branch], needle);
     });
-    const unhooked = sessionView === "active"
+    const unhooked = (sessionView === "active" || !showUnhooked)
       ? []
       : (state.unhooked || []).filter((u) =>
           matchesFilter([u.scope, u.provider, u.branch, "unhooked"], needle)
         );
 
-    const key = JSON.stringify([sessionView, state.pinned_ids || [], sessions, unhooked]);
+    const key = JSON.stringify([sessionView, showUnhooked, state.pinned_ids || [], sessions, unhooked]);
     if (!force && key === lastSessionsKey) {
       return;
     }
@@ -434,7 +445,11 @@ tr.unhooked { color: var(--muted); background: #141720; }
       offBtn.type = "button";
       offBtn.disabled = !s.live;
       offBtn.addEventListener("click", () => runAction("/api/off", { session_id: s.id }));
-      actWrap.append(renBtn, offBtn);
+      const delBtn = mk("button", "Remove");
+      delBtn.type = "button";
+      delBtn.title = "Deregister this session from Artemis";
+      delBtn.addEventListener("click", () => runAction("/api/deregister", { session_id: s.id }));
+      actWrap.append(renBtn, offBtn, delBtn);
       actTd.appendChild(actWrap);
       tr.appendChild(actTd);
 
@@ -611,6 +626,8 @@ tr.unhooked { color: var(--muted); background: #141720; }
   el("off-all").addEventListener("click", () => runAction("/api/off-all", {}));
   el("view-active").addEventListener("click", () => setSessionView("active", true));
   el("view-all").addEventListener("click", () => setSessionView("all", true));
+  el("show-unhooked").addEventListener("change", () => { if (lastState) renderSessions(lastState, true); });
+  el("clear-idle").addEventListener("click", () => runAction("/api/deregister-idle", {}));
   el("filter").addEventListener("input", () => { if (lastState) renderSessions(lastState, true); });
   el("clear-filter").addEventListener("click", () => {
     el("filter").value = "";

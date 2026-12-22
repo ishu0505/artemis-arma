@@ -291,7 +291,7 @@ impl IpcServer {
         Ok(resolutions)
     }
 
-    fn handle(&self, service: &mut Service, frame: &str, now: Moment) -> Result<Handle> {
+    fn handle(&mut self, service: &mut Service, frame: &str, now: Moment) -> Result<Handle> {
         let fields: Vec<_> = frame.split('\t').collect();
         if fields.len() < 3 {
             return Err("incomplete frame".into());
@@ -350,12 +350,33 @@ impl IpcServer {
     }
 
     fn handle_discovery_hook(
-        &self,
+        &mut self,
         service: &mut Service,
         token: &str,
         command_fields: &[&str],
         now: Moment,
     ) -> Result<Handle> {
+        if let ["register-hook", provider, provider_id, cwd_raw, rest @ ..] = command_fields {
+            if rest.len() > 1 {
+                return Err("invalid register-hook fields".into());
+            }
+            let canonical_cwd = PathBuf::from(cwd_raw).canonicalize()?;
+            let scope = detect_git_root(&canonical_cwd).unwrap_or(canonical_cwd);
+            let key = SessionKey::new(provider, provider_id, scope)?;
+            let id = service.register(&key, now)?;
+            self.revoked_discovery.remove(&id);
+            if let Some(branch) = detect_git_branch(&key.scope) {
+                let _ = service.metadata(id, "branch", Some(&branch));
+            }
+            if let Some(name) = rest.first().copied()
+                && !name.is_empty()
+                && name != "-"
+            {
+                let _ = service.rename(id, name);
+            }
+            return Ok(Handle::Reply(format!("OK\tregistered\t{id}")));
+        }
+
         let ["hook", provider, provider_id, request_fields @ ..] = command_fields else {
             return Err("adapter command not allowed".into());
         };
@@ -375,23 +396,12 @@ impl IpcServer {
             .max_by_key(|row| row.session.key.scope.as_os_str().len())
             .map(|row| row.session.id);
 
-        let session_id = match existing_live {
-            Some(id) => {
-                if self.revoked_discovery.contains(&id) {
-                    return Err("capability revoked".into());
-                }
-                id
-            }
-            None => {
-                let scope = detect_git_root(&canonical_cwd).unwrap_or_else(|| canonical_cwd.clone());
-                let key = SessionKey::new(provider, provider_id, scope)?;
-                let id = service.register(&key, now)?;
-                if let Some(branch) = detect_git_branch(&key.scope) {
-                    let _ = service.metadata(id, "branch", Some(&branch));
-                }
-                id
-            }
+        let Some(session_id) = existing_live else {
+            return Err("session not registered (opt in with /artemis)".into());
         };
+        if self.revoked_discovery.contains(&session_id) {
+            return Err("capability revoked".into());
+        }
         let auth = Authorized {
             session_id,
             token: token.into(),

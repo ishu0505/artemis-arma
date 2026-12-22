@@ -30,14 +30,11 @@ fn temp_dir(prefix: &str) -> Result<PathBuf> {
 fn classifies_interactive_agent_clis_and_excludes_daemons() {
     assert_eq!(classify_process_args(&["claude"]), Some("claude"));
     assert_eq!(
-        classify_process_args(&["/usr/local/bin/claude", "--dangerously-skip-permissions"]),
+        classify_process_args(&["/usr/local/bin/claude", "--model", "sonnet"]),
         Some("claude")
     );
-    assert_eq!(classify_process_args(&["codex", "--yolo"]), Some("codex"));
-    assert_eq!(
-        classify_process_args(&["agy", "--dangerously-skip-permissions"]),
-        Some("agy")
-    );
+    assert_eq!(classify_process_args(&["codex"]), Some("codex"));
+    assert_eq!(classify_process_args(&["agy"]), Some("agy"));
     assert_eq!(
         classify_process_args(&["node", "--no-warnings", "/opt/homebrew/bin/claude"]),
         Some("claude")
@@ -45,6 +42,17 @@ fn classifies_interactive_agent_clis_and_excludes_daemons() {
     assert_eq!(
         classify_process_args(&["env", "FOO=1", "bun", "/usr/local/lib/codex.js"]),
         Some("codex")
+    );
+
+    // YOLO / skip-permissions sessions never fire approval hooks and must be excluded.
+    assert_eq!(
+        classify_process_args(&["claude", "--dangerously-skip-permissions"]),
+        None
+    );
+    assert_eq!(classify_process_args(&["codex", "--yolo"]), None);
+    assert_eq!(
+        classify_process_args(&["agy", "--dangerously-skip-permissions"]),
+        None
     );
 
     // Background daemons, helper binaries, runtime eval/preload flags, and unrelated commands.
@@ -95,11 +103,11 @@ fn parses_macos_ps_tables_with_spaces_and_lsof_cwd_output() {
     let args_raw = "\
  9805 /Users/ishu/.codex/bin/codex app-server --listen unix://
 56685 /Users/ishu/.codex/bin/codex-code-mode-host --listen grpc+stdio://
-12146 claude --dangerously-skip-permissions
-12345 /Applications/My App/claude --dangerously-skip-permissions
+12146 claude
+12345 /Applications/My App/claude --model sonnet
 22222 /Users/alice/claude helper/my-tool --run
-60195 agy --dangerously-skip-permissions
-61939 codex --yolo
+60195 agy
+61939 codex
 99999 claude
 ";
     let candidates = parse_macos_ps_tables(comm_raw, args_raw, 99999);
@@ -160,7 +168,7 @@ fn parses_linux_proc_cmdline_and_scans_synthetic_proc_root() -> Result<()> {
     fs::create_dir_all(proc_root.join("1001"))?;
     fs::write(
         proc_root.join("1001/cmdline"),
-        b"/usr/local/bin/claude\0--dangerously-skip-permissions\0",
+        b"/usr/local/bin/claude\0--model\0sonnet\0",
     )?;
     symlink(&subdir, proc_root.join("1001/cwd"))?;
 

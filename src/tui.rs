@@ -118,6 +118,7 @@ pub struct TuiState {
     pub pinned_ids: BTreeSet<i64>,
     pinned_file: Option<PathBuf>,
     pub session_view: SessionView,
+    pub show_unhooked: bool,
     initial_view_resolved: bool,
     pub pending: Vec<PendingSnapshot>,
     pub rules: Vec<RuleSnapshot>,
@@ -144,6 +145,7 @@ impl TuiState {
             pinned_ids: BTreeSet::new(),
             pinned_file: None,
             session_view: SessionView::All,
+            show_unhooked: false,
             initial_view_resolved: false,
             pending: Vec::new(),
             rules: Vec::new(),
@@ -257,14 +259,14 @@ impl TuiState {
             .collect();
     }
 
-    /// Combined ordered table rows: tracked sessions first, then read-only unhooked processes in All view.
+    /// Combined ordered table rows: tracked sessions first, plus unhooked radar rows when enabled.
     pub fn visible_rows(&self) -> Vec<VisibleRow<'_>> {
         let mut rows: Vec<VisibleRow<'_>> = self
             .filtered_sessions()
             .into_iter()
             .map(VisibleRow::Tracked)
             .collect();
-        if self.session_view == SessionView::All {
+        if self.session_view == SessionView::All && self.show_unhooked {
             rows.extend(
                 self.unhooked_processes()
                     .into_iter()
@@ -628,6 +630,29 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
                 SessionView::All => "view: All sessions".into(),
             });
         }
+        KeyCode::Char('u') => {
+            state.show_unhooked = !state.show_unhooked;
+            state.sync_selection();
+            state.banner = Some(if state.show_unhooked {
+                "showing unhooked radar processes".into()
+            } else {
+                "hiding unhooked radar processes".into()
+            });
+        }
+        KeyCode::Char('d') => match state.selected_visible_row() {
+            Some(VisibleRow::Tracked(session)) => {
+                let id = session.id;
+                let args = vec!["deregister".into(), id.to_string()];
+                send_action(state, socket, &args);
+                if state.pinned_ids.contains(&id) {
+                    let _ = state.toggle_pin(id);
+                }
+            }
+            Some(VisibleRow::Unhooked(_)) => {
+                state.banner = Some(UNHOOKED_READONLY_MSG.into());
+            }
+            None => {}
+        },
         KeyCode::Char('p') | KeyCode::Char('*') => match state.selected_visible_row() {
             Some(VisibleRow::Tracked(session)) => {
                 let id = session.id;
@@ -818,7 +843,7 @@ fn render_header(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiStat
     let header = Paragraph::new(Line::from(spans)).block(
         Block::default()
             .borders(Borders::ALL)
-            .title("Status (q quit, / search, a active/all, p pin, m mode, +/- delay, c cancel, r rename, o off)"),
+            .title("Status (q quit, / search, a active/all, p pin, d remove, u unhooked, m mode, +/- delay, c cancel, r rename, o off)"),
     );
     frame.render_widget(header, area);
 }

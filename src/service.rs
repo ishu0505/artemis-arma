@@ -220,6 +220,31 @@ impl Service {
         Ok(cancelled)
     }
 
+    /// Permanently deregister one session, cancelling any pending countdowns as native fallback.
+    pub fn deregister(&mut self, id: i64, now: Moment) -> Result<Vec<Resolution>> {
+        self.session(id)?;
+        let cancelled = self.cancel_scope(Some(id), "session-deregistered", now)?;
+        self.live.remove(&id);
+        self.store.delete_session(id)?;
+        Ok(cancelled)
+    }
+
+    /// Remove all non-live (idle/stale) sessions from the registry.
+    pub fn deregister_idle(&mut self, now: Moment) -> Result<usize> {
+        let idle_ids: Vec<i64> = self
+            .status(now)?
+            .into_iter()
+            .filter(|row| !row.live)
+            .map(|row| row.session.id)
+            .collect();
+        let mut removed = 0;
+        for id in idle_ids {
+            let _ = self.deregister(id, now)?;
+            removed += 1;
+        }
+        Ok(removed)
+    }
+
     pub fn rules(&self, id: i64) -> Result<Vec<Rule>> {
         self.store.rules(id)
     }

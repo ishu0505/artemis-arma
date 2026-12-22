@@ -330,6 +330,14 @@ fn unhooked_radar_rows_are_readonly_and_deduplicate_on_hook() -> Result<()> {
         },
     ]);
 
+    // Unhooked rows are hidden by default; pressing `u` reveals them.
+    assert_eq!(state.visible_rows().len(), 1);
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert!(state.show_unhooked);
     assert_eq!(state.visible_rows().len(), 3);
     assert_eq!(state.unhooked_processes().len(), 2);
 
@@ -345,8 +353,8 @@ fn unhooked_radar_rows_are_readonly_and_deduplicate_on_hook() -> Result<()> {
     ));
     assert!(state.selected_session().is_none());
 
-    // Every mutating key (m, +, -, o, r, p) must be rejected as read-only without hitting control.sock.
-    for key in ['m', '+', '=', '-', 'o', 'r', 'p', '*'] {
+    // Every mutating key (m, +, -, o, r, p, d) must be rejected as read-only without hitting control.sock.
+    for key in ['m', '+', '=', '-', 'o', 'r', 'p', '*', 'd'] {
         state.banner = None;
         handle_key(
             &mut state,
@@ -398,6 +406,7 @@ fn unhooked_radar_rows_are_readonly_and_deduplicate_on_hook() -> Result<()> {
     // never enters Rename mode and never dispatches a per-session control socket call
     // (only global emergency `X` touches control.sock; `q` exits; `/` enters Filter).
     let mut sweep = TuiState::new(None);
+    sweep.show_unhooked = true;
     sweep.apply_radar(vec![RadarProcess {
         pid: 7070,
         provider: "codex".into(),
@@ -457,7 +466,8 @@ fn tui_pin_active_tab_search_by_name_and_persistence() -> Result<()> {
         scope: PathBuf::from("/work/idle"),
         branch: Some("main".into()),
     }]);
-    assert_eq!(state.visible_rows().len(), 3);
+    // Unhooked radar rows are hidden by default.
+    assert_eq!(state.visible_rows().len(), 2);
 
     // Move to #2 ("frontend-web") and press `p` to pin it to the Active tab.
     handle_key(

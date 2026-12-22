@@ -1,6 +1,6 @@
 use artemis_arma::{
     Result,
-    adapters::{MAX_HOOK_BYTES, decode_hook, provider_response},
+    adapters::{MAX_HOOK_BYTES, decode_hook, decode_register_trigger, provider_response},
     install::{InstallOptions, UninstallOptions, install, uninstall},
     ipc::{
         ControlServer, IpcServer, TransportProfile, adapter_request, control_reply,
@@ -55,6 +55,7 @@ const USAGE: &str = "Usage:
   artemis-arma off <session|all>
   artemis-arma cancel <session> <request-id>
   artemis-arma rename <session> <name>
+  artemis-arma deregister <session|idle>
   artemis-arma rule add <global|session> <allow|block|suppress> <tool|category|command|operation|cwd> <value>
   artemis-arma rule remove <global|session> <field> <value>
   artemis-arma rules <global|session>
@@ -62,6 +63,7 @@ const USAGE: &str = "Usage:
   artemis-arma install [--profile simple] [--providers claude,codex,agy] [--no-service] [--dry-run]
   artemis-arma uninstall [--keep-config] [--remove-data] [--dry-run]
   artemis-arma hook <codex|claude|agy> [socket-path session-id capability-file]
+  artemis-arma hook-register <codex|claude|agy>
   artemis-arma profiles
   artemis-arma simulate [database-path]
   artemis-arma serve-sim [database-path] [socket-directory]
@@ -106,6 +108,7 @@ fn run() -> Result<()> {
     match command.as_str() {
         "adapter-sim" => run_adapter(args),
         "hook" => run_hook(args),
+        "hook-register" => run_hook_register(args),
         "profiles" => {
             println!("simple: available\nprotected: planned, not yet available");
             Ok(())
@@ -116,9 +119,9 @@ fn run() -> Result<()> {
         "ui" | "tui" => run_ui(args),
         "web" => run_web_cli(args),
         "watch" => run_watch(),
-        "status" | "status-json" | "mode" | "off" | "cancel" | "rename" | "close" | "metadata"
-        | "rule" | "rules" | "rules-json" | "history" | "history-json" | "stop" | "register"
-        | "heartbeat" => {
+        "status" | "status-json" | "mode" | "off" | "cancel" | "rename" | "close" | "deregister"
+        | "metadata" | "rule" | "rules" | "rules-json" | "history" | "history-json" | "stop"
+        | "register" | "heartbeat" => {
             let paths = UserPaths::resolve()?;
             let mut full = vec![command];
             full.extend(args);
@@ -495,6 +498,41 @@ fn run_hook(mut args: impl Iterator<Item = String>) -> Result<()> {
     Ok(())
 }
 
+fn run_hook_register(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let provider = args.next().unwrap_or_default();
+    let _ = forward_register_hook(&provider);
+    println!("{{}}");
+    Ok(())
+}
+
+fn forward_register_hook(provider: &str) -> Result<()> {
+    let mut input = Vec::new();
+    io::stdin()
+        .lock()
+        .take((MAX_HOOK_BYTES + 1) as u64)
+        .read_to_end(&mut input)?;
+    let Some(trigger) = decode_register_trigger(provider, &input)? else {
+        return Ok(());
+    };
+    let paths = UserPaths::resolve()?;
+    let token = read_capability(&paths.hook_capability_file())?;
+    let mut fields = vec![
+        "register-hook".into(),
+        trigger.provider,
+        trigger.provider_id,
+        trigger
+            .cwd
+            .to_str()
+            .ok_or("non-UTF-8 request scope")?
+            .into(),
+    ];
+    if let Some(name) = trigger.name {
+        fields.push(name);
+    }
+    let _ = adapter_request(&paths.agent_socket(), 0, &token, &fields)?;
+    Ok(())
+}
+
 fn forward_hook(provider: &str, mut args: impl Iterator<Item = String>) -> Result<bool> {
     let (socket, session_id, capability_file) = match args.next() {
         None => {
@@ -855,6 +893,21 @@ fn execute_args(
             let resolutions = service.close(id, now)?;
             show_resolutions(ipc, resolutions, out)?;
             writeln!(out, "session {id} closed")?;
+        }
+        "deregister" => {
+            let target = next(&mut parts, "session or idle")?;
+            if target == "idle" {
+                let removed = service.deregister_idle(now)?;
+                writeln!(out, "deregistered {removed} idle session(s)")?;
+            } else {
+                let id: i64 = target.parse()?;
+                let resolutions = service.deregister(id, now)?;
+                if let Some(server) = ipc.as_mut() {
+                    server.revoke_token(id);
+                }
+                show_resolutions(ipc, resolutions, out)?;
+                writeln!(out, "session {id} deregistered")?;
+            }
         }
         "rule" => {
             let action = next(&mut parts, "action")?;
