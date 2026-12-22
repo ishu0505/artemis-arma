@@ -414,6 +414,26 @@ fn discovery_reuses_parent_session_in_subdirectory_and_honors_revoke() -> Result
     fixture.poll(12)?;
     assert_eq!(reply(waiting)?, "FALLBACK\tcapability-revoked\n");
 
+    // 4. Replaying register-hook MUST NOT bypass revoke_token on a revoked live session.
+    let replay_reg = fixture.connect(
+        0,
+        &token,
+        &format!("register-hook\tclaude\tsubdir-sess\t{}", repo_root.display()),
+    )?;
+    fixture.poll(13)?;
+    assert_eq!(reply(replay_reg)?, "FALLBACK\tinvalid-or-unauthorized\n");
+
+    let after_replay = fixture.connect(
+        0,
+        &token,
+        &format!(
+            "hook\tclaude\tsubdir-sess\treq-4\tBash\tshell\tgit\tgit:status\teligible\t{}",
+            subdir.display()
+        ),
+    )?;
+    fixture.poll(14)?;
+    assert_eq!(reply(after_replay)?, "FALLBACK\tinvalid-or-unauthorized\n");
+
     fs::remove_file(cap_path)?;
     fixture.cleanup()
 }

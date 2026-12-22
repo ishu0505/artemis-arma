@@ -1,6 +1,6 @@
 use artemis_arma::{
     Result,
-    adapters::{decode_hook, provider_response},
+    adapters::{decode_hook, decode_register_trigger, provider_response},
     model::Eligibility,
 };
 use serde_json::{Value, json};
@@ -106,5 +106,43 @@ fn only_documented_event_and_supported_tool_categories_are_eligible() -> Result<
     let decoded = decode_hook("codex", &serde_json::to_vec(&edit)?)?;
     assert_eq!(decoded.request.category, "file-write");
     assert_eq!(decoded.request.eligibility, Eligibility::Uncertain);
+    Ok(())
+}
+
+#[test]
+fn register_trigger_ignores_multiline_secrets_and_enforces_utf8_byte_budget() -> Result<()> {
+    let cwd = std::env::current_dir()?;
+    let make = |prompt: &str| {
+        json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "sess-1",
+            "cwd": cwd.to_string_lossy(),
+            "prompt": prompt
+        })
+    };
+
+    // Normal prompt does not trigger registration.
+    assert!(decode_register_trigger("claude", &serde_json::to_vec(&make("fix the bug"))?)?.is_none());
+
+    // `/artemis\n...` triggers registration with NO name (later lines ignored).
+    let nl = decode_register_trigger("claude", &serde_json::to_vec(&make("/artemis\nsecret line"))?)?
+        .expect("should trigger");
+    assert_eq!(nl.name, None);
+
+    // `/artemis api-work\nsecret` keeps ONLY the first-line label, never leaking line 2.
+    let multi = decode_register_trigger(
+        "claude",
+        &serde_json::to_vec(&make("/artemis api-work\nUse token sk-live-secret123"))?,
+    )?
+    .expect("should trigger");
+    assert_eq!(multi.name.as_deref(), Some("api-work"));
+
+    // Multi-byte UTF-8 name is bounded strictly to <= 80 UTF-8 bytes (within Service::rename's 120-byte limit).
+    let long_utf8 = format!("/artemis {}", "🚀".repeat(50));
+    let utf8 = decode_register_trigger("claude", &serde_json::to_vec(&make(&long_utf8))?)?
+        .expect("should trigger");
+    let name = utf8.name.expect("truncated name");
+    assert!(name.len() <= 80);
+    assert!(!name.is_empty());
     Ok(())
 }

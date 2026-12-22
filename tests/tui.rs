@@ -525,6 +525,14 @@ fn tui_pin_active_tab_search_by_name_and_persistence() -> Result<()> {
     assert_eq!(reloaded.session_view, SessionView::Active);
     assert!(reloaded.pinned_ids.contains(&2));
 
+    // Pressing `d` when deregister fails (daemon offline) must NOT drop the user's pin.
+    handle_key(
+        &mut reloaded,
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert!(reloaded.pinned_ids.contains(&2));
+
     // Explicit CLI --search filter overrides auto-Active so matching unpinned sessions are visible.
     let mut searched = TuiState::new(Some("billing".into()));
     searched.attach_pinned_file(pin_file.clone());

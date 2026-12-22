@@ -73,6 +73,10 @@ fn install_and_uninstall_preserve_existing_hooks_and_clean_up() -> Result<()> {
     let fake_bin = root.join("artemis-source");
     fs::write(&fake_bin, b"#!/bin/sh\necho fake\n")?;
 
+    // Pre-seed an unmanaged user slash command at ~/.claude/commands/artemis.md.
+    fs::create_dir_all(paths.claude_artemis_command().parent().unwrap())?;
+    fs::write(paths.claude_artemis_command(), "My custom user command\n")?;
+
     let opts = InstallOptions {
         providers: vec!["claude".into(), "codex".into(), "agy".into()],
         install_service: false,
@@ -131,6 +135,12 @@ fn install_and_uninstall_preserve_existing_hooks_and_clean_up() -> Result<()> {
     let agy_after: Value = serde_json::from_str(&fs::read_to_string(paths.agy_hooks())?)?;
     assert!(agy_after.get("my-existing-hook").is_some());
     assert!(agy_after.get("artemis-arma").is_none());
+
+    // Unmanaged user slash command must survive both install and uninstall untouched.
+    assert_eq!(
+        fs::read_to_string(paths.claude_artemis_command())?,
+        "My custom user command\n"
+    );
 
     fs::remove_dir_all(root)?;
     Ok(())

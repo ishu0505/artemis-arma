@@ -237,6 +237,15 @@ pub fn toggle_pinned_session(path: &Path, session_id: i64) -> Result<(bool, BTre
     Ok((now_pinned, set))
 }
 
+/// Atomically retain only pinned IDs present in `valid_ids` under an exclusive advisory lock.
+pub fn prune_pinned_sessions(path: &Path, valid_ids: &BTreeSet<i64>) -> Result<BTreeSet<i64>> {
+    let _lock = lock_pinned_file(path)?;
+    let mut set = load_pinned_sessions(path);
+    set.retain(|id| valid_ids.contains(id));
+    save_pinned_sessions(path, &set)?;
+    Ok(set)
+}
+
 struct FileLockGuard(File);
 
 impl Drop for FileLockGuard {

@@ -307,14 +307,22 @@ fn web_server_sandbox_security_and_end_to_end_controls() -> Result<()> {
     assert_eq!(final_state["sessions"][0]["name"], "web-renamed");
     assert_eq!(final_state["pinned_ids"], json!([]));
 
-    // 8. Deregister removes the session completely from the daemon and UI state.
-    assert_eq!(post("/api/deregister", &json!({"session_id": 1}))?.0, 200);
+    // 8. Deregister removes the session completely and AUTOINCREMENT never recycles its ID.
+    assert_eq!(post("/api/pin", &json!({"session_id": 1, "pinned": true}))?.0, 200);
+    run_cli(&["close", "1"])?;
+    assert_eq!(post("/api/deregister-idle", &json!({}))?.0, 200);
     let (_, _, body) = raw_http(
         port,
         &format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Artemis-Token: {token}\r\n\r\n"),
     )?;
     let empty_state: Value = serde_json::from_str(&body)?;
     assert_eq!(empty_state["sessions"].as_array().unwrap().len(), 0);
+    assert_eq!(empty_state["pinned_ids"], json!([]));
+
+    // Registering a brand-new session gets ID 2 (never recycled ID 1).
+    let new_reg = run_cli(&["register", "codex", "fresh-sess", cwd.to_str().unwrap()])?;
+    assert!(new_reg.trim() == "session 2", "expected session 2, got {new_reg}");
+    assert_eq!(post("/api/deregister", &json!({"session_id": 2}))?.0, 200);
 
     stop.store(true, Ordering::Relaxed);
     let _ = handle.join();
