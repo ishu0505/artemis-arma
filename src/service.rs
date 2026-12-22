@@ -303,15 +303,8 @@ impl Service {
         if live.mode == Mode::Native {
             return Ok(Policy::Fallback("native-mode".into()));
         }
-        if request.eligibility != Eligibility::Eligible
-            || !request.cwd.starts_with(&session.key.scope)
-        {
-            return Ok(Policy::Fallback("ineligible-or-uncertain-scope".into()));
-        }
-        if request.category == "shell"
-            && (request.command_type.is_none() || request.operation.is_none())
-        {
-            return Ok(Policy::Fallback("incomplete-command-classification".into()));
+        if request.eligibility == Eligibility::Ineligible {
+            return Ok(Policy::Fallback("ineligible-tool".into()));
         }
 
         let mut effective = BTreeMap::new();
@@ -327,11 +320,28 @@ impl Service {
                 Effect::Suppress => {}
             }
         }
+        if live.mode == Mode::All {
+            if request.category == "shell"
+                && has_uncheckable_shell_blacklist(&effective, request)
+            {
+                return Ok(Policy::Fallback(
+                    "unclassified-shell-with-active-blacklist".into(),
+                ));
+            }
+            return Ok(Policy::Approve("approve-all".into()));
+        }
+        if request.eligibility != Eligibility::Eligible
+            || !request.cwd.starts_with(&session.key.scope)
+        {
+            return Ok(Policy::Fallback("ineligible-or-uncertain-scope".into()));
+        }
+        if request.category == "shell"
+            && (request.command_type.is_none() || request.operation.is_none())
+        {
+            return Ok(Policy::Fallback("incomplete-command-classification".into()));
+        }
         if let Some(reason) = allow {
             return Ok(Policy::Approve(format!("whitelist:{reason}")));
-        }
-        if live.mode == Mode::All {
-            return Ok(Policy::Approve("approve-all".into()));
         }
         Ok(Policy::Fallback("no-whitelist-match".into()))
     }
@@ -501,4 +511,22 @@ impl Service {
     pub fn history(&self, now: Moment) -> Result<Vec<HistoryRow>> {
         self.store.history(now.wall_ms)
     }
+}
+
+fn has_uncheckable_shell_blacklist(
+    effective: &BTreeMap<(String, String), Rule>,
+    request: &Request,
+) -> bool {
+    for rule in effective.values() {
+        if rule.effect != Effect::Block {
+            continue;
+        }
+        if rule.field == "command" && request.command_type.is_none() {
+            return true;
+        }
+        if rule.field == "operation" && request.operation.is_none() {
+            return true;
+        }
+    }
+    false
 }

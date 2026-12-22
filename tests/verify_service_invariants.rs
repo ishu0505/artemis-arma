@@ -26,6 +26,7 @@ enum Action {
     SessionRule(Effect),
     SubmitEligible,
     SubmitUncertain,
+    SubmitIneligible,
     Cancel,
     OffAll,
     Close,
@@ -44,6 +45,7 @@ const ACTIONS: &[Action] = &[
     Action::SessionRule(Effect::Suppress),
     Action::SubmitEligible,
     Action::SubmitUncertain,
+    Action::SubmitIneligible,
     Action::Cancel,
     Action::OffAll,
     Action::Close,
@@ -102,20 +104,26 @@ impl Oracle {
                     Some(Effect::Block),
                     "INV-2 violated (approved despite effective Block) on trace {trace:?}: {res:?}"
                 );
-                // INV-4: Whitelist requires effective Allow.
+                // INV-5 (all modes): Eligibility::Ineligible is NEVER approved.
+                assert_ne!(
+                    eligibility,
+                    Some(Eligibility::Ineligible),
+                    "INV-5 violated (approved Ineligible in {:?}) on trace {trace:?}: {res:?}",
+                    self.mode
+                );
+                // INV-4 & INV-5 (Whitelist): requires effective Allow and Eligible request.
                 if self.mode == Mode::Whitelist {
                     assert_eq!(
                         self.effective_effect(),
                         Some(Effect::Allow),
                         "INV-4 violated (approved in Whitelist without Allow) on trace {trace:?}: {res:?}"
                     );
+                    assert_eq!(
+                        eligibility,
+                        Some(Eligibility::Eligible),
+                        "INV-5 violated (approved non-eligible {eligibility:?} in Whitelist) on trace {trace:?}: {res:?}"
+                    );
                 }
-                // INV-5: Ineligible/Uncertain requests are never approved.
-                assert_eq!(
-                    eligibility,
-                    Some(Eligibility::Eligible),
-                    "INV-5 violated (approved non-eligible {eligibility:?}) on trace {trace:?}: {res:?}"
-                );
             }
         }
     }
@@ -174,13 +182,14 @@ fn run_trace(trace: &[Action]) -> Result<()> {
                     oracle.session_effect = Some(effect);
                 }
             }
-            Action::SubmitEligible | Action::SubmitUncertain => {
+            Action::SubmitEligible | Action::SubmitUncertain | Action::SubmitIneligible => {
                 next_req += 1;
                 let req_id = format!("req-{next_req}");
-                let eligibility = if matches!(action, Action::SubmitEligible) {
-                    Eligibility::Eligible
-                } else {
-                    Eligibility::Uncertain
+                let eligibility = match action {
+                    Action::SubmitEligible => Eligibility::Eligible,
+                    Action::SubmitUncertain => Eligibility::Uncertain,
+                    Action::SubmitIneligible => Eligibility::Ineligible,
+                    _ => unreachable!(),
                 };
                 let req = Request {
                     id: req_id.clone(),
@@ -324,13 +333,14 @@ fn deterministic_two_session_interleaving_stress_holds_isolation_and_invariants(
                 oracles.get_mut(&sid).unwrap().check_resolutions(&resolutions, &trace);
                 oracles.get_mut(&sid).unwrap().session_effect = Some(effect);
             }
-            Action::SubmitEligible | Action::SubmitUncertain => {
+            Action::SubmitEligible | Action::SubmitUncertain | Action::SubmitIneligible => {
                 req_counter += 1;
                 let req_id = format!("stress-{step}-{req_counter}");
-                let eligibility = if matches!(action, Action::SubmitEligible) {
-                    Eligibility::Eligible
-                } else {
-                    Eligibility::Uncertain
+                let eligibility = match action {
+                    Action::SubmitEligible => Eligibility::Eligible,
+                    Action::SubmitUncertain => Eligibility::Uncertain,
+                    Action::SubmitIneligible => Eligibility::Ineligible,
+                    _ => unreachable!(),
                 };
                 let req = Request {
                     id: req_id.clone(),

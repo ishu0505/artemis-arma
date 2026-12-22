@@ -180,7 +180,9 @@ fn uncertainty_scope_and_stale_sessions_fall_back() -> Result<()> {
     let now = time();
     let mut service = Service::open(Path::new(":memory:"), now)?;
     let a = register(&mut service, "codex", "a", now);
-    service.set_mode(a, Mode::All, 500, now)?;
+    // In Whitelist mode, uncertain eligibility, incomplete shell classification, and out-of-scope cwd fall back.
+    service.set_rule(rule(0, "operation", "git:status", Effect::Allow), now)?;
+    service.set_mode(a, Mode::Whitelist, 500, now)?;
     let mut uncertain = request("uncertain", "git:status");
     uncertain.eligibility = Eligibility::Uncertain;
     assert!(matches!(
@@ -199,11 +201,48 @@ fn uncertainty_scope_and_stale_sessions_fall_back() -> Result<()> {
         service.submit(a, outside, now)?,
         Submission::Fallback(_)
     ));
-    service.submit(a, request("pending", "git:status"), now)?;
-    let results = service.advance(later(now, 30 * 60 * 1000))?;
+
+    // In All mode, non-blacklisted uncertain/out-of-scope requests are approved,
+    // but Eligibility::Ineligible (human-input gates) and active shell blacklists still fall back.
+    service.set_mode(a, Mode::All, 500, now)?;
+    let mut all_uncertain = request("all-uncertain", "git:status");
+    all_uncertain.eligibility = Eligibility::Uncertain;
+    all_uncertain.operation = None;
+    all_uncertain.cwd = root().parent().unwrap().to_owned();
+    assert_eq!(service.submit(a, all_uncertain, now)?, Submission::Pending);
+    let approved = service.advance(later(now, 500))?;
+    assert_eq!(approved.len(), 1);
+    assert!(approved[0].approved);
+
+    let mut ineligible = request("all-ineligible", "git:status");
+    ineligible.tool = "AskUserQuestion".into();
+    ineligible.category = "other".into();
+    ineligible.command_type = None;
+    ineligible.operation = None;
+    ineligible.eligibility = Eligibility::Ineligible;
+    assert_eq!(
+        service.submit(a, ineligible, later(now, 500))?,
+        Submission::Fallback("ineligible-tool".into())
+    );
+
+    service.set_rule(rule(0, "operation", "git:push", Effect::Block), later(now, 500))?;
+    let mut unclassified_with_block = request("all-unclassified-block", "git:status");
+    unclassified_with_block.command_type = None;
+    unclassified_with_block.operation = None;
+    unclassified_with_block.eligibility = Eligibility::Uncertain;
+    assert_eq!(
+        service.submit(a, unclassified_with_block, later(now, 500))?,
+        Submission::Fallback("unclassified-shell-with-active-blacklist".into())
+    );
+    service.remove_rule(0, "operation", "git:push", later(now, 500))?;
+
+    // Stale sessions still expire pending requests and reject mode changes.
+    let stale_base = later(now, 500);
+    service.submit(a, request("pending", "git:status"), stale_base)?;
+    let results = service.advance(later(stale_base, 30 * 60 * 1000))?;
     assert_eq!(results.len(), 1);
     assert!(!results[0].approved);
-    let stale = later(now, 30 * 60 * 1000);
+    let stale = later(stale_base, 30 * 60 * 1000);
     assert!(service.set_mode(a, Mode::All, 500, stale).is_err());
     assert_eq!(register(&mut service, "codex", "a", stale), a);
     assert_eq!(

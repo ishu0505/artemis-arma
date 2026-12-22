@@ -375,6 +375,40 @@ fn daemon_auto_discovers_sessions_and_handles_remote_cli_controls() -> Result<()
         json!({"decision": "auto_approve"})
     );
 
+    // 3b. In All mode, Claude approves compound shell commands, non-Bash tools, and out-of-scope cwd.
+    let claude_opt_in = json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "claude-all-1",
+        "cwd": cwd.to_string_lossy(),
+        "prompt": "/artemis claude-all"
+    });
+    assert_eq!(run_hook_cmd("hook-register", "claude", &claude_opt_in)?, json!({}));
+    run_cli(&["mode", "3", "all", "10"])?;
+
+    let expected_claude_allow = json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PermissionRequest",
+            "decision": {"behavior": "allow"}
+        }
+    });
+    let compound_bash = json!({
+        "hook_event_name": "PermissionRequest",
+        "session_id": "claude-all-1",
+        "cwd": root.to_string_lossy(),
+        "tool_name": "Bash",
+        "tool_input": {"command": "echo hi | cat; P=/usr/bin/env; $P true && mkdir -p /tmp/artemis-noop"}
+    });
+    assert_eq!(run_hook_cmd("hook", "claude", &compound_bash)?, expected_claude_allow);
+
+    let edit_tool = json!({
+        "hook_event_name": "PermissionRequest",
+        "session_id": "claude-all-1",
+        "cwd": root.to_string_lossy(),
+        "tool_name": "Write",
+        "tool_input": {"file_path": "/tmp/demo.txt", "content": "hi"}
+    });
+    assert_eq!(run_hook_cmd("hook", "claude", &edit_tool)?, expected_claude_allow);
+
     // 4. Emergency off returns to native fallback immediately.
     run_cli(&["off", "all"])?;
     assert_eq!(run_hook_cmd("hook", "codex", &codex_event)?, json!({}));

@@ -282,7 +282,7 @@ pub fn wire_provider_hook(provider: &str, config_path: &Path, binary: &Path) -> 
             let entries = ensure_array(hooks, "PermissionRequest")?;
             prune_artemis_hook_entries(entries, provider);
             entries.push(json!({
-                "matcher": "Bash",
+                "matcher": "*",
                 "hooks": [
                     {
                         "type": "command",
@@ -322,7 +322,7 @@ pub fn wire_provider_hook(provider: &str, config_path: &Path, binary: &Path) -> 
                     ],
                     "PreToolUse": [
                         {
-                            "matcher": "run_command",
+                            "matcher": "*",
                             "hooks": [
                                 {
                                     "type": "command",

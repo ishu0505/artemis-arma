@@ -1,6 +1,6 @@
 use crate::{
     Result,
-    model::{Eligibility, Moment, Request, SessionKey},
+    model::{Eligibility, Mode, Moment, Request, SessionKey},
     paths::{detect_git_branch, detect_git_root},
     service::{Resolution, Service, Submission},
 };
@@ -386,16 +386,28 @@ impl IpcServer {
             return Err("invalid request fields".into());
         }
         let canonical_cwd = PathBuf::from(request_fields[6]).canonicalize()?;
-        let existing_live = service
-            .status(now)?
-            .into_iter()
+        let statuses = service.status(now)?;
+        let matching_live: Vec<_> = statuses
+            .iter()
             .filter(|row| {
                 row.live
+                    && !self.revoked_discovery.contains(&row.session.id)
                     && row.session.key.provider == *provider
                     && row.session.key.provider_id == *provider_id
-                    && canonical_cwd.starts_with(&row.session.key.scope)
             })
+            .collect();
+        let existing_live = matching_live
+            .iter()
+            .copied()
+            .filter(|row| canonical_cwd.starts_with(&row.session.key.scope))
             .max_by_key(|row| row.session.key.scope.as_os_str().len())
+            .or_else(|| {
+                if matching_live.len() == 1 && matching_live[0].active_mode == Mode::All {
+                    Some(matching_live[0])
+                } else {
+                    None
+                }
+            })
             .map(|row| row.session.id);
 
         let Some(session_id) = existing_live else {
