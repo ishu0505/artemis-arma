@@ -1,7 +1,7 @@
 use artemis_arma::{
     Result,
     radar::RadarProcess,
-    tui::{InputMode, Tab, TuiState, VisibleRow, handle_key, next_mode, render, step_delay},
+    tui::{InputMode, SessionView, Tab, TuiState, VisibleRow, handle_key, next_mode, render, step_delay},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
@@ -345,8 +345,8 @@ fn unhooked_radar_rows_are_readonly_and_deduplicate_on_hook() -> Result<()> {
     ));
     assert!(state.selected_session().is_none());
 
-    // Every mutating key (m, +, -, o, r) must be rejected as read-only without hitting control.sock.
-    for key in ['m', '+', '=', '-', 'o', 'r'] {
+    // Every mutating key (m, +, -, o, r, p) must be rejected as read-only without hitting control.sock.
+    for key in ['m', '+', '=', '-', 'o', 'r', 'p', '*'] {
         state.banner = None;
         handle_key(
             &mut state,
@@ -429,5 +429,91 @@ fn unhooked_radar_rows_are_readonly_and_deduplicate_on_hook() -> Result<()> {
             "key `{ch}` must never attempt a control.sock RPC on an unhooked row"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn tui_pin_active_tab_search_by_name_and_persistence() -> Result<()> {
+    let root = temp_dir("tui-pin-test")?;
+    let pin_file = root.join("pinned-sessions.json");
+    let dummy_sock = Path::new("/nonexistent/control.sock");
+
+    let mut state = TuiState::new(None);
+    state.attach_pinned_file(pin_file.clone());
+    assert_eq!(state.session_view, SessionView::All);
+
+    let payload = json!({
+        "profile": "simple",
+        "sessions": [
+            {"id": 1, "provider": "claude", "provider_id": "c1", "name": "billing-api", "scope": "/work/billing", "branch": "main", "live": true, "active_mode": "native", "saved_mode": "native", "delay_ms": 500, "pending": 0},
+            {"id": 2, "provider": "codex", "provider_id": "c2", "name": "frontend-web", "scope": "/work/web", "branch": "dev", "live": true, "active_mode": "whitelist", "saved_mode": "whitelist", "delay_ms": 500, "pending": 0}
+        ],
+        "pending": []
+    });
+    state.apply_status_json(&payload.to_string())?;
+    state.apply_radar(vec![RadarProcess {
+        pid: 9001,
+        provider: "agy".into(),
+        scope: PathBuf::from("/work/idle"),
+        branch: Some("main".into()),
+    }]);
+    assert_eq!(state.visible_rows().len(), 3);
+
+    // Move to #2 ("frontend-web") and press `p` to pin it to the Active tab.
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        dummy_sock,
+    );
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert!(state.pinned_ids.contains(&2));
+
+    // Switch to Active tab (`a`) -> shows ONLY pinned session #2 (no unpinned, no unhooked).
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert_eq!(state.session_view, SessionView::Active);
+    assert_eq!(state.visible_rows().len(), 1);
+    assert_eq!(state.selected_session().unwrap().id, 2);
+
+    // Search by session name works in All view too.
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        dummy_sock,
+    );
+    for ch in "billing".chars() {
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            dummy_sock,
+        );
+    }
+    handle_key(
+        &mut state,
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        dummy_sock,
+    );
+    assert_eq!(state.visible_rows().len(), 1);
+    assert_eq!(state.selected_session().unwrap().name, "billing-api");
+
+    // A fresh TuiState attached to the same pin file loads the pin and opens in Active view.
+    let mut reloaded = TuiState::new(None);
+    reloaded.attach_pinned_file(pin_file);
+    assert_eq!(reloaded.session_view, SessionView::Active);
+    assert!(reloaded.pinned_ids.contains(&2));
+
+    fs::remove_dir_all(root)?;
     Ok(())
 }

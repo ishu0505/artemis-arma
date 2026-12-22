@@ -1,6 +1,9 @@
 use crate::Result;
 use std::{
-    env, fs,
+    collections::BTreeSet,
+    env,
+    fs::{self, Permissions},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -78,6 +81,10 @@ impl UserPaths {
         self.data_dir.join("install-manifest.json")
     }
 
+    pub fn pinned_sessions_path(&self) -> PathBuf {
+        self.data_dir.join("pinned-sessions.json")
+    }
+
     pub fn binary_path(&self) -> PathBuf {
         self.bin_dir.join("artemis-arma")
     }
@@ -146,4 +153,38 @@ pub fn detect_git_branch(dir: &Path) -> Option<String> {
         return None;
     }
     None
+}
+
+/// Load the user's pinned ("Active" tab) session IDs from disk; returns empty if absent.
+pub fn load_pinned_sessions(path: &Path) -> BTreeSet<i64> {
+    let Ok(text) = fs::read_to_string(path) else {
+        return BTreeSet::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return BTreeSet::new();
+    };
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_i64)
+                .filter(|&id| id > 0)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Atomically persist the user's pinned ("Active" tab) session IDs with 0600 permissions.
+pub fn save_pinned_sessions(path: &Path, pinned: &BTreeSet<i64>) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let ids: Vec<i64> = pinned.iter().copied().filter(|&id| id > 0).collect();
+    let body = serde_json::to_string(&ids)?;
+    let staged = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    fs::write(&staged, format!("{body}\n"))?;
+    fs::set_permissions(&staged, Permissions::from_mode(0o600))?;
+    fs::rename(&staged, path)?;
+    Ok(())
 }

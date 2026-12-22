@@ -48,8 +48,8 @@ fn install_signal_handlers() {
 
 const USAGE: &str = "Usage:
   artemis-arma daemon
-  artemis-arma ui [--path <filter>]
-  artemis-arma web [--port <port>] [--no-open] [--path <filter>]
+  artemis-arma ui [--path <filter>] [--search <query>]
+  artemis-arma web [--port <port>] [--no-open] [--path <filter>] [--search <query>]
   artemis-arma status | watch | stop
   artemis-arma mode <session> <native|all|whitelist> [delay-ms]
   artemis-arma off <session|all>
@@ -219,14 +219,18 @@ fn run_ui(mut args: impl Iterator<Item = String>) -> Result<()> {
                     .unwrap_or(raw);
                 filter = Some(resolved);
             }
-            "--filter" => {
-                filter = Some(args.next().ok_or("missing value for --filter")?);
+            "--filter" | "--search" => {
+                filter = Some(args.next().ok_or("missing value for --search/--filter")?);
             }
             other => return Err(format!("unknown ui option: {other}").into()),
         }
     }
     let paths = UserPaths::resolve()?;
-    run_tui(&paths.control_socket(), filter)
+    run_tui(
+        &paths.control_socket(),
+        Some(paths.pinned_sessions_path()),
+        filter,
+    )
 }
 
 fn run_web_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
@@ -249,8 +253,8 @@ fn run_web_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                     .unwrap_or(raw);
                 filter = Some(resolved);
             }
-            "--filter" => {
-                filter = Some(args.next().ok_or("missing value for --filter")?);
+            "--filter" | "--search" => {
+                filter = Some(args.next().ok_or("missing value for --search/--filter")?);
             }
             other => return Err(format!("unknown web option: {other}").into()),
         }
@@ -268,7 +272,14 @@ fn run_web_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             thread::sleep(Duration::from_millis(50));
         }
     });
-    run_web(paths.control_socket(), port, filter, open_browser, stop)
+    run_web(
+        paths.control_socket(),
+        Some(paths.pinned_sessions_path()),
+        port,
+        filter,
+        open_browser,
+        stop,
+    )
 }
 
 fn run_watch() -> Result<()> {

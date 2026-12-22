@@ -145,7 +145,14 @@ fn web_server_sandbox_security_and_end_to_end_controls() -> Result<()> {
     };
     run_cli(&["register", "claude", "web-sess", cwd.to_str().unwrap()])?;
 
-    let server = WebServer::bind(control_sock, 0, Some("artemis".into()), false)?;
+    let pin_file = data_dir.join("pinned-sessions.json");
+    let server = WebServer::bind_with_pins(
+        control_sock.clone(),
+        0,
+        Some("artemis".into()),
+        Some(pin_file.clone()),
+        false,
+    )?;
     let port = server.port();
     let token = server.token().to_owned();
     let stop = Arc::new(AtomicBool::new(false));
@@ -268,6 +275,28 @@ fn web_server_sandbox_security_and_end_to_end_controls() -> Result<()> {
     );
     assert_eq!(post("/api/off-all", &json!({}))?.0, 200);
 
+    // 7. Pinning and unpinning sessions persists to disk and surfaces in /api/state.
+    assert_eq!(
+        post("/api/pin", &json!({"session_id": 0, "pinned": true}))?.0,
+        400
+    );
+    assert_eq!(
+        post("/api/pin", &json!({"session_id": 1, "pinned": true}))?.0,
+        200
+    );
+    let (_, _, body) = raw_http(
+        port,
+        &format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Artemis-Token: {token}\r\n\r\n"),
+    )?;
+    let pinned_state: Value = serde_json::from_str(&body)?;
+    assert_eq!(pinned_state["pinned_ids"], json!([1]));
+    assert!(pin_file.exists());
+
+    assert_eq!(
+        post("/api/pin", &json!({"session_id": 1, "pinned": false}))?.0,
+        200
+    );
+
     let (_, _, body) = raw_http(
         port,
         &format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Artemis-Token: {token}\r\n\r\n"),
@@ -275,6 +304,7 @@ fn web_server_sandbox_security_and_end_to_end_controls() -> Result<()> {
     let final_state: Value = serde_json::from_str(&body)?;
     assert_eq!(final_state["sessions"][0]["active_mode"], "native");
     assert_eq!(final_state["sessions"][0]["name"], "web-renamed");
+    assert_eq!(final_state["pinned_ids"], json!([]));
 
     stop.store(true, Ordering::Relaxed);
     let _ = handle.join();
