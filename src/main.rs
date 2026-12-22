@@ -10,6 +10,7 @@ use artemis_arma::{
     paths::UserPaths,
     service::{Resolution, Service, Submission},
     tui::run_tui,
+    web::run_web,
 };
 use serde_json::json;
 use std::{
@@ -18,6 +19,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -47,6 +49,7 @@ fn install_signal_handlers() {
 const USAGE: &str = "Usage:
   artemis-arma daemon
   artemis-arma ui [--path <filter>]
+  artemis-arma web [--port <port>] [--no-open] [--path <filter>]
   artemis-arma status | watch | stop
   artemis-arma mode <session> <native|all|whitelist> [delay-ms]
   artemis-arma off <session|all>
@@ -111,6 +114,7 @@ fn run() -> Result<()> {
         "install" => run_install(args),
         "uninstall" => run_uninstall(args),
         "ui" | "tui" => run_ui(args),
+        "web" => run_web_cli(args),
         "watch" => run_watch(),
         "status" | "status-json" | "mode" | "off" | "cancel" | "rename" | "close" | "metadata"
         | "rule" | "rules" | "rules-json" | "history" | "history-json" | "stop" | "register"
@@ -223,6 +227,48 @@ fn run_ui(mut args: impl Iterator<Item = String>) -> Result<()> {
     }
     let paths = UserPaths::resolve()?;
     run_tui(&paths.control_socket(), filter)
+}
+
+fn run_web_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut port: u16 = 0;
+    let mut open_browser = true;
+    let mut filter = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--port" => {
+                let raw = args.next().ok_or("missing value for --port")?;
+                port = raw.parse().map_err(|_| "invalid port number")?;
+            }
+            "--no-open" => open_browser = false,
+            "--path" => {
+                let raw = args.next().ok_or("missing value for --path")?;
+                let resolved = Path::new(&raw)
+                    .canonicalize()
+                    .ok()
+                    .and_then(|p| p.to_str().map(str::to_owned))
+                    .unwrap_or(raw);
+                filter = Some(resolved);
+            }
+            "--filter" => {
+                filter = Some(args.next().ok_or("missing value for --filter")?);
+            }
+            other => return Err(format!("unknown web option: {other}").into()),
+        }
+    }
+    let paths = UserPaths::resolve()?;
+    install_signal_handlers();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_watcher = Arc::clone(&stop);
+    thread::spawn(move || {
+        while !stop_watcher.load(Ordering::Relaxed) {
+            if STOP_REQUESTED.load(Ordering::Relaxed) {
+                stop_watcher.store(true, Ordering::Relaxed);
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+    run_web(paths.control_socket(), port, filter, open_browser, stop)
 }
 
 fn run_watch() -> Result<()> {

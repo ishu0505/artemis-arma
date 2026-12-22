@@ -107,7 +107,16 @@ Dashboard keys:
 - `X` (Shift+X) — **emergency off all** (immediately switches every session to `native`)
 - `q` — quit dashboard (background daemon keeps running)
 
-### 2. Or control from any terminal CLI
+### 2. Or open the clickable local Web UI
+
+```sh
+artemis-arma web
+# Options: --port <port>, --no-open, --path <folder>
+```
+
+Serves a lightweight embedded dashboard strictly on `127.0.0.1` with a fresh per-run auth token (`#token=...`) and `Host`/`Origin` CSRF protection. Close the terminal (`Ctrl+C`) when done; zero background browser/Electron overhead.
+
+### 3. Or control from any terminal CLI
 
 ```sh
 # See all auto-discovered sessions:

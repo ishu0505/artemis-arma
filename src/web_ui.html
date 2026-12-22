@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Artemis Arma</title>
+<style>
+:root {
+  --bg: #0f1117;
+  --panel: #171a23;
+  --border: #282d3e;
+  --text: #e6e9f2;
+  --muted: #8b93a7;
+  --green: #3ddc97;
+  --yellow: #f6c177;
+  --red: #eb6f92;
+  --blue: #7aa2f7;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.brand { font-weight: 700; font-size: 16px; letter-spacing: 0.3px; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: #12151e;
+}
+.ok { color: var(--green); border-color: #244b3c; }
+.offline { color: var(--red); border-color: #552837; }
+.spacer { flex: 1; }
+input, select, button {
+  font: inherit;
+  color: var(--text);
+  background: #12151e;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 10px;
+}
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--blue); }
+button:disabled, select:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-danger {
+  background: #3a1925;
+  border-color: var(--red);
+  color: #ffd7e2;
+  font-weight: 600;
+}
+.btn-danger:hover { background: #522033; }
+main { max-width: 1220px; margin: 18px auto; padding: 0 18px 40px; display: grid; gap: 16px; }
+.card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+.banner {
+  padding: 9px 16px;
+  font-size: 13px;
+  background: #131c2b;
+  border-bottom: 1px solid var(--border);
+  color: var(--blue);
+  display: none;
+}
+.banner.show { display: block; }
+.banner.err { background: #2c1620; color: var(--red); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid #202536; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px; }
+tr:last-child td { border-bottom: none; }
+tr.unhooked { color: var(--muted); background: #141720; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.modes { display: inline-flex; gap: 4px; }
+.mode-btn { padding: 3px 8px; font-size: 12px; }
+.mode-btn.active-native { border-color: var(--muted); background: #242938; font-weight: 600; }
+.mode-btn.active-whitelist { border-color: var(--green); background: #163329; color: var(--green); font-weight: 600; }
+.mode-btn.active-all { border-color: var(--yellow); background: #372c18; color: var(--yellow); font-weight: 600; }
+.countdown-list { padding: 12px 16px; display: grid; gap: 10px; }
+.countdown-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: #12151e;
+  border: 1px solid #3c3221;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.bar-wrap { flex: 1; height: 8px; background: #252a3a; border-radius: 999px; overflow: hidden; }
+.bar-fill { height: 100%; background: var(--yellow); }
+.tabs { display: flex; gap: 6px; }
+.tab-btn.active { border-color: var(--blue); color: var(--blue); font-weight: 600; }
+.rule-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: #141720;
+}
+.empty { padding: 18px 16px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">Artemis Arma</span>
+  <span id="daemon-pill" class="pill offline">Connecting...</span>
+  <span id="counts" class="pill mono">Live: 0 · Pending: 0</span>
+  <span class="spacer"></span>
+  <input id="filter" type="search" placeholder="Filter repo / branch / agent...">
+  <button id="off-all" class="btn-danger" type="button">OFF ALL</button>
+</header>
+<div id="banner" class="banner"></div>
+
+<main>
+  <section id="pending-card" class="card" style="display:none">
+    <div class="card-head"><span>Active Countdowns</span><span id="pending-count" class="mono"></span></div>
+    <div id="pending-list" class="countdown-list"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <span id="sessions-title">Sessions</span>
+      <span class="mono" style="color:var(--muted)">Unhooked rows are read-only until first command</span>
+    </div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th><th>Agent</th><th>Name</th><th>Folder (Branch)</th>
+            <th>State</th><th>Mode</th><th>Delay</th><th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="sessions-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div class="tabs">
+        <button id="tab-rules" class="tab-btn active" type="button">Rules</button>
+        <button id="tab-history" class="tab-btn" type="button">History</button>
+      </div>
+      <div id="rules-scope-wrap" style="display:flex;align-items:center;gap:8px">
+        <label for="rules-scope" style="font-size:12px;color:var(--muted)">Scope</label>
+        <select id="rules-scope"></select>
+      </div>
+    </div>
+
+    <div id="rules-panel">
+      <form id="rule-form" class="rule-form">
+        <select id="rule-effect">
+          <option value="allow">allow</option>
+          <option value="block">block</option>
+          <option value="suppress">suppress</option>
+        </select>
+        <select id="rule-field">
+          <option value="operation">operation</option>
+          <option value="command">command</option>
+          <option value="tool">tool</option>
+          <option value="category">category</option>
+          <option value="cwd">cwd</option>
+        </select>
+        <input id="rule-value" type="text" placeholder="e.g. git:status or rm" required style="min-width:220px">
+        <button type="submit">Add Rule</button>
+      </form>
+      <div id="rules-table-wrap"></div>
+    </div>
+
+    <div id="history-panel" style="display:none">
+      <div id="history-table-wrap"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const DELAYS = [5, 200, 500, 2000, 5000];
+  let token = "";
+  const hashMatch = location.hash.match(/token=([0-9a-fA-F]{64})/);
+  if (hashMatch) {
+    token = hashMatch[1];
+    sessionStorage.setItem("artemis_token", token);
+    history.replaceState(null, "", "/");
+  } else {
+    token = sessionStorage.getItem("artemis_token") || "";
+  }
+
+  let activeTab = "rules";
+  let filterInitialized = false;
+  let lastState = null;
+  let lastSessionsKey = "";
+  let lastPendingKey = "";
+  let stateInFlight = false;
+  let stateSeq = 0;
+  let bannerTimer = null;
+
+  const el = (id) => document.getElementById(id);
+  const mk = (tag, text, cls) => {
+    const node = document.createElement(tag);
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    if (cls) node.className = cls;
+    return node;
+  };
+
+  function showBanner(msg, isErr) {
+    const b = el("banner");
+    b.textContent = msg;
+    b.className = isErr ? "banner show err" : "banner show";
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(() => { b.className = "banner"; }, 4000);
+  }
+
+  async function api(method, path, body) {
+    const opts = { method, headers: { "X-Artemis-Token": token } };
+    if (body !== undefined) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(path, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    return data;
+  }
+
+  async function runAction(path, body) {
+    try {
+      const res = await api("POST", path, body);
+      showBanner(res.message || "ok", false);
+      await refreshAll();
+    } catch (err) {
+      showBanner(err.message, true);
+    }
+  }
+
+  function renderPending(pending) {
+    const key = JSON.stringify(pending);
+    if (key === lastPendingKey) return;
+    lastPendingKey = key;
+    const card = el("pending-card");
+    const list = el("pending-list");
+    list.replaceChildren();
+    if (!pending.length) {
+      card.style.display = "none";
+      return;
+    }
+    card.style.display = "";
+    el("pending-count").textContent = pending.length + " waiting";
+    for (const p of pending) {
+      const row = mk("div", null, "countdown-item");
+      const label = mk("span", "#" + p.session_id + " " + (p.operation || p.tool), "mono");
+      const wrap = mk("div", null, "bar-wrap");
+      const fill = mk("div", null, "bar-fill");
+      const delay = p.delay_ms || 500;
+      const pct = Math.max(0, Math.min(100, ((delay - p.remaining_ms) / delay) * 100));
+      fill.style.width = pct.toFixed(1) + "%";
+      wrap.appendChild(fill);
+      const rem = mk("span", p.remaining_ms + "ms", "mono");
+      const cancel = mk("button", "Cancel", "btn-danger");
+      cancel.type = "button";
+      cancel.addEventListener("click", () => runAction("/api/cancel", {
+        session_id: p.session_id,
+        request_id: p.request_id,
+      }));
+      row.append(label, wrap, rem, cancel);
+      list.appendChild(row);
+    }
+  }
+
+  function matchesFilter(textParts, needle) {
+    if (!needle) return true;
+    return textParts.some((v) => v && String(v).toLowerCase().includes(needle));
+  }
+
+  function renderSessions(state, force) {
+    const needle = el("filter").value.trim().toLowerCase();
+    const tbody = el("sessions-body");
+    if (!force && document.activeElement && document.activeElement.tagName === "SELECT" && tbody.contains(document.activeElement)) {
+      return;
+    }
+
+    const sessions = (state.sessions || []).filter((s) =>
+      matchesFilter([s.scope, s.name, s.provider, s.provider_id, s.branch], needle)
+    );
+    const unhooked = (state.unhooked || []).filter((u) =>
+      matchesFilter([u.scope, u.provider, u.branch, "unhooked"], needle)
+    );
+
+    const key = JSON.stringify([sessions, unhooked]);
+    if (!force && key === lastSessionsKey) {
+      return;
+    }
+    lastSessionsKey = key;
+    tbody.replaceChildren();
+
+    el("sessions-title").textContent = unhooked.length
+      ? "Sessions (" + sessions.length + " tracked, " + unhooked.length + " unhooked)"
+      : "Tracked Sessions (" + sessions.length + ")";
+
+    if (!sessions.length && !unhooked.length) {
+      const tr = mk("tr");
+      const td = mk("td", "No matching sessions yet.", "empty");
+      td.colSpan = 8;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const s of sessions) {
+      const tr = mk("tr");
+      tr.appendChild(mk("td", "#" + s.id, "mono"));
+      tr.appendChild(mk("td", s.provider, "mono"));
+      tr.appendChild(mk("td", s.name));
+      tr.appendChild(mk("td", s.scope + " (" + (s.branch || "-") + ")", "mono"));
+      tr.appendChild(mk("td", s.live ? "live" : "idle"));
+
+      const modeTd = mk("td");
+      const modeWrap = mk("div", null, "modes");
+      for (const m of ["native", "whitelist", "all"]) {
+        const btn = mk("button", m, "mode-btn" + (s.active_mode === m ? " active-" + m : ""));
+        btn.type = "button";
+        btn.disabled = !s.live;
+        btn.addEventListener("click", () => runAction("/api/mode", {
+          session_id: s.id,
+          mode: m,
+          delay_ms: s.delay_ms,
+        }));
+        modeWrap.appendChild(btn);
+      }
+      modeTd.appendChild(modeWrap);
+      tr.appendChild(modeTd);
+
+      const delayTd = mk("td");
+      const sel = mk("select");
+      sel.disabled = !s.live;
+      const options = DELAYS.includes(s.delay_ms) ? DELAYS : [...DELAYS, s.delay_ms].sort((a, b) => a - b);
+      for (const d of options) {
+        const opt = mk("option", d + "ms");
+        opt.value = String(d);
+        if (d === s.delay_ms) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener("blur", () => {
+        if (lastState) renderSessions(lastState, false);
+      });
+      sel.addEventListener("change", () => runAction("/api/mode", {
+        session_id: s.id,
+        mode: s.active_mode,
+        delay_ms: Number(sel.value),
+      }));
+      delayTd.appendChild(sel);
+      tr.appendChild(delayTd);
+
+      const actTd = mk("td");
+      const actWrap = mk("div", null, "modes");
+      const renBtn = mk("button", "Rename");
+      renBtn.type = "button";
+      renBtn.addEventListener("click", () => {
+        const next = prompt("Rename session #" + s.id, s.name);
+        if (next && next.trim()) {
+          runAction("/api/rename", { session_id: s.id, name: next.trim() });
+        }
+      });
+      const offBtn = mk("button", "Off");
+      offBtn.type = "button";
+      offBtn.disabled = !s.live;
+      offBtn.addEventListener("click", () => runAction("/api/off", { session_id: s.id }));
+      actWrap.append(renBtn, offBtn);
+      actTd.appendChild(actWrap);
+      tr.appendChild(actTd);
+
+      tbody.appendChild(tr);
+    }
+
+    for (const u of unhooked) {
+      const tr = mk("tr", null, "unhooked");
+      tr.appendChild(mk("td", "-", "mono"));
+      tr.appendChild(mk("td", u.provider, "mono"));
+      tr.appendChild(mk("td", "waiting for 1st cmd"));
+      tr.appendChild(mk("td", u.scope + " (" + (u.branch || "-") + ")", "mono"));
+      tr.appendChild(mk("td", "unhooked"));
+      tr.appendChild(mk("td", "read-only"));
+      tr.appendChild(mk("td", "-"));
+      tr.appendChild(mk("td", "pid " + u.pid, "mono"));
+      tbody.appendChild(tr);
+    }
+  }
+
+  function syncScopeOptions(sessions) {
+    const sel = el("rules-scope");
+    const prev = sel.value || "global";
+    const want = ["global", ...sessions.map((s) => String(s.id))];
+    const cur = Array.from(sel.options).map((o) => o.value);
+    if (want.length === cur.length && want.every((v, i) => v === cur[i])) return;
+    sel.replaceChildren();
+    const g = mk("option", "global");
+    g.value = "global";
+    sel.appendChild(g);
+    for (const s of sessions) {
+      const opt = mk("option", "#" + s.id + " " + s.name);
+      opt.value = String(s.id);
+      sel.appendChild(opt);
+    }
+    sel.value = want.includes(prev) ? prev : "global";
+  }
+
+  async function refreshRules() {
+    const scope = el("rules-scope").value || "global";
+    const wrap = el("rules-table-wrap");
+    try {
+      const rules = await api("GET", "/api/rules?scope=" + encodeURIComponent(scope));
+      wrap.replaceChildren();
+      if (!rules.length) {
+        wrap.appendChild(mk("div", "No rules in this scope.", "empty"));
+        return;
+      }
+      const tbl = mk("table");
+      const thead = mk("thead");
+      const hr = mk("tr");
+      for (const h of ["Scope", "Effect", "Field", "Value", ""]) hr.appendChild(mk("th", h));
+      thead.appendChild(hr);
+      const tbody = mk("tbody");
+      for (const r of rules) {
+        const tr = mk("tr");
+        const scopeLabel = r.scope === 0 ? "global" : "#" + r.scope;
+        const scopeVal = r.scope === 0 ? "global" : String(r.scope);
+        tr.appendChild(mk("td", scopeLabel, "mono"));
+        tr.appendChild(mk("td", r.effect, "mono"));
+        tr.appendChild(mk("td", r.field, "mono"));
+        tr.appendChild(mk("td", r.value, "mono"));
+        const td = mk("td");
+        const del = mk("button", "Remove");
+        del.type = "button";
+        del.addEventListener("click", () => runAction("/api/rule/remove", {
+          scope: scopeVal,
+          field: r.field,
+          value: r.value,
+        }));
+        td.appendChild(del);
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      }
+      tbl.append(thead, tbody);
+      wrap.appendChild(tbl);
+    } catch {
+      wrap.replaceChildren(mk("div", "Rules unavailable while daemon is offline.", "empty"));
+    }
+  }
+
+  async function refreshHistory() {
+    const wrap = el("history-table-wrap");
+    try {
+      const rows = await api("GET", "/api/history");
+      wrap.replaceChildren();
+      if (!rows.length) {
+        wrap.appendChild(mk("div", "No approval history yet.", "empty"));
+        return;
+      }
+      const tbl = mk("table");
+      const thead = mk("thead");
+      const hr = mk("tr");
+      for (const h of ["Session", "Agent", "Operation", "Outcome", "Latency", "Reason"]) {
+        hr.appendChild(mk("th", h));
+      }
+      thead.appendChild(hr);
+      const tbody = mk("tbody");
+      for (const h of rows) {
+        const tr = mk("tr");
+        tr.appendChild(mk("td", "#" + h.session_id, "mono"));
+        tr.appendChild(mk("td", h.provider, "mono"));
+        tr.appendChild(mk("td", h.operation || h.tool, "mono"));
+        tr.appendChild(mk("td", h.outcome));
+        tr.appendChild(mk("td", h.latency_ms == null ? "-" : h.latency_ms + "ms", "mono"));
+        tr.appendChild(mk("td", h.reason));
+        tbody.appendChild(tr);
+      }
+      tbl.append(thead, tbody);
+      wrap.appendChild(tbl);
+    } catch {
+      wrap.replaceChildren(mk("div", "History unavailable while daemon is offline.", "empty"));
+    }
+  }
+
+  async function refreshState(fromTimer) {
+    if (!token) {
+      showBanner("Missing auth token — open the URL printed by `artemis-arma web`.", true);
+      return;
+    }
+    if (fromTimer && stateInFlight) return;
+    stateInFlight = true;
+    const seq = ++stateSeq;
+    try {
+      const state = await api("GET", "/api/state");
+      if (seq < stateSeq) return;
+      lastState = state;
+      if (!filterInitialized && state.initial_filter) {
+        el("filter").value = state.initial_filter;
+        filterInitialized = true;
+      }
+      const pill = el("daemon-pill");
+      if (state.daemon_online) {
+        pill.textContent = "● Daemon OK (" + state.profile + ")";
+        pill.className = "pill ok";
+      } else {
+        pill.textContent = "○ Daemon Offline";
+        pill.className = "pill offline";
+      }
+      const live = (state.sessions || []).filter((s) => s.live).length;
+      const pend = (state.pending || []).length;
+      const unhook = (state.unhooked || []).length;
+      el("counts").textContent = "Live: " + live + " · Pending: " + pend + (unhook ? " · Unhooked: " + unhook : "");
+      renderPending(state.pending || []);
+      renderSessions(state, false);
+      syncScopeOptions(state.sessions || []);
+    } catch (err) {
+      if (seq >= stateSeq) {
+        const pill = el("daemon-pill");
+        pill.textContent = "○ Disconnected / Auth Expired";
+        pill.className = "pill offline";
+        showBanner(err.message, true);
+      }
+    } finally {
+      stateInFlight = false;
+    }
+  }
+
+  async function refreshAll() {
+    await refreshState(false);
+    if (activeTab === "rules") await refreshRules();
+    else await refreshHistory();
+  }
+
+  el("off-all").addEventListener("click", () => runAction("/api/off-all", {}));
+  el("filter").addEventListener("input", () => { if (lastState) renderSessions(lastState, true); });
+  el("rules-scope").addEventListener("change", () => refreshRules());
+  el("rule-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const val = el("rule-value").value.trim();
+    if (!val) return;
+    await runAction("/api/rule/add", {
+      scope: el("rules-scope").value || "global",
+      effect: el("rule-effect").value,
+      field: el("rule-field").value,
+      value: val,
+    });
+    el("rule-value").value = "";
+  });
+  el("tab-rules").addEventListener("click", () => {
+    activeTab = "rules";
+    el("tab-rules").className = "tab-btn active";
+    el("tab-history").className = "tab-btn";
+    el("rules-panel").style.display = "";
+    el("rules-scope-wrap").style.display = "flex";
+    el("history-panel").style.display = "none";
+    refreshRules();
+  });
+  el("tab-history").addEventListener("click", () => {
+    activeTab = "history";
+    el("tab-history").className = "tab-btn active";
+    el("tab-rules").className = "tab-btn";
+    el("rules-panel").style.display = "none";
+    el("rules-scope-wrap").style.display = "none";
+    el("history-panel").style.display = "";
+    refreshHistory();
+  });
+
+  refreshAll();
+  setInterval(() => {
+    if (!document.hidden) refreshState(true);
+  }, 400);
+  setInterval(() => {
+    if (!document.hidden) {
+      if (activeTab === "rules") refreshRules();
+      else refreshHistory();
+    }
+  }, 2000);
+})();
+</script>
+</body>
+</html>
