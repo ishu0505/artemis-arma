@@ -1,7 +1,7 @@
 ---
 name: verify-service-core
 description: Bounded exhaustive state-space and stateful property verifier for Artemis Arma's Service approval state machine (INV-1 through INV-5).
-sync_commit: 38d1c92
+sync_commit: 9fa3c28
 ---
 
 # Verify: Service approval state machine
@@ -30,4 +30,5 @@ cargo test --test verify_service_invariants -- --nocapture
 ```
 
 ## Mutation check (verified)
-Removing the `Effect::Block` early return in `src/service.rs` triggers an immediate failure on trace `[SetMode(All), GlobalRule(Block), SubmitEligible, Advance]`.
+- Removing the `Effect::Block` early return in `src/service.rs` triggers an immediate failure on trace `[SetMode(All), GlobalRule(Block), SubmitEligible, Advance]`.
+- Skipping `self.cancel_scope(...)` in `Service::deregister` triggers an immediate failure in `bounded_exhaustive_three_step_interleavings_hold_all_invariants` (`Error: "unknown session"` on `Advance`).
