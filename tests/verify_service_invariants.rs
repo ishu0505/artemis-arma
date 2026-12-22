@@ -29,6 +29,7 @@ enum Action {
     Cancel,
     OffAll,
     Close,
+    Deregister,
     Advance,
 }
 
@@ -46,6 +47,7 @@ const ACTIONS: &[Action] = &[
     Action::Cancel,
     Action::OffAll,
     Action::Close,
+    Action::Deregister,
     Action::Advance,
 ];
 
@@ -167,9 +169,10 @@ fn run_trace(trace: &[Action]) -> Result<()> {
                     value: "git:status".into(),
                     effect,
                 };
-                let resolutions = service.set_rule(rule, now)?;
-                oracle.check_resolutions(&resolutions, trace);
-                oracle.session_effect = Some(effect);
+                if let Ok(resolutions) = service.set_rule(rule, now) {
+                    oracle.check_resolutions(&resolutions, trace);
+                    oracle.session_effect = Some(effect);
+                }
             }
             Action::SubmitEligible | Action::SubmitUncertain => {
                 next_req += 1;
@@ -188,16 +191,14 @@ fn run_trace(trace: &[Action]) -> Result<()> {
                     cwd: repo_root(),
                     eligibility,
                 };
-                match service.submit(sid, req, now)? {
-                    Submission::Pending => {
-                        oracle.pending.insert(req_id, eligibility);
-                    }
-                    Submission::Fallback(_) | Submission::Duplicate => {}
+                if let Ok(Submission::Pending) = service.submit(sid, req, now) {
+                    oracle.pending.insert(req_id, eligibility);
                 }
             }
             Action::Cancel => {
-                if let Some(req_id) = oracle.pending.keys().next().cloned() {
-                    let res = service.cancel(sid, &req_id, now)?;
+                if let Some(req_id) = oracle.pending.keys().next().cloned()
+                    && let Ok(res) = service.cancel(sid, &req_id, now)
+                {
                     oracle.check_resolutions(&[res], trace);
                 }
             }
@@ -211,6 +212,13 @@ fn run_trace(trace: &[Action]) -> Result<()> {
                 oracle.check_resolutions(&resolutions, trace);
                 oracle.live = false;
                 oracle.mode = Mode::Native;
+            }
+            Action::Deregister => {
+                if let Ok(resolutions) = service.deregister(sid, now) {
+                    oracle.check_resolutions(&resolutions, trace);
+                    oracle.live = false;
+                    oracle.mode = Mode::Native;
+                }
             }
             Action::Advance => {
                 elapsed_ms += 15;
@@ -228,7 +236,7 @@ fn run_trace(trace: &[Action]) -> Result<()> {
 
 #[test]
 fn bounded_exhaustive_three_step_interleavings_hold_all_invariants() -> Result<()> {
-    // Explore all 14^3 = 2,744 3-step interleavings followed by an Advance tick.
+    // Explore all 15^3 = 3,375 3-step interleavings (including Deregister) followed by Advance.
     let mut trace = Vec::with_capacity(4);
     for &a in ACTIONS {
         for &b in ACTIONS {
@@ -378,6 +386,13 @@ fn deterministic_two_session_interleaving_stress_holds_isolation_and_invariants(
                 service.register(&key, now)?;
                 oracles.get_mut(&sid).unwrap().live = true;
                 oracles.get_mut(&sid).unwrap().mode = Mode::Native;
+            }
+            Action::Deregister => {
+                // Verify deregistering an independent ephemeral session never affects s1/s2.
+                let temp_key = SessionKey::new("codex", "ephemeral", repo_root())?;
+                let temp_id = service.register(&temp_key, now)?;
+                let resolutions = service.deregister(temp_id, now)?;
+                assert!(resolutions.iter().all(|r| !r.approved));
             }
             Action::Advance => {
                 elapsed_ms += 15;

@@ -71,27 +71,33 @@ pub fn decode_register_trigger(provider: &str, input: &[u8]) -> Result<Option<Re
 }
 
 fn parse_artemis_trigger(prompt: &str) -> Option<Option<String>> {
-    let trimmed = prompt.trim();
-    let lower = trimmed.to_ascii_lowercase();
+    // Only inspect the first line so subsequent prompt lines/secrets can never leak into session names.
+    let first_line = prompt.trim_start().lines().next().unwrap_or("").trim();
+    let lower = first_line.to_ascii_lowercase();
     let rest = if lower == "/artemis" {
         ""
     } else if lower.starts_with("/artemis ") || lower.starts_with("/artemis\t") {
-        trimmed["/artemis".len()..].trim()
+        first_line["/artemis".len()..].trim()
     } else if lower == "artemis:track" {
         ""
     } else if lower.starts_with("artemis:track ") || lower.starts_with("artemis:track\t") {
-        trimmed["artemis:track".len()..].trim()
+        first_line["artemis:track".len()..].trim()
     } else {
         return None;
     };
     if rest.is_empty() {
         return Some(None);
     }
-    let clean: String = rest
-        .chars()
-        .filter(|c| !c.is_control() && *c != '\t')
-        .take(80)
-        .collect();
+    let mut clean = String::new();
+    for ch in rest.chars() {
+        if ch.is_control() || ch == '\t' {
+            continue;
+        }
+        if clean.len() + ch.len_utf8() > 80 {
+            break;
+        }
+        clean.push(ch);
+    }
     let clean = clean.trim().to_owned();
     Some((!clean.is_empty()).then_some(clean))
 }

@@ -80,8 +80,11 @@ pub fn install(paths: &UserPaths, options: &InstallOptions) -> Result<Vec<String
     for provider in &options.providers {
         let config_path = provider_config_path(paths, provider)?;
         wire_provider_hook(provider, &config_path, &installed_binary)?;
-        if provider == "claude" {
-            install_claude_command(&paths.claude_artemis_command())?;
+        if provider == "claude" && !install_claude_command(&paths.claude_artemis_command())? {
+            notes.push(format!(
+                "kept existing unmanaged slash command: {}",
+                paths.claude_artemis_command().display()
+            ));
         }
         notes.push(format!(
             "{provider} hook wired: {}",
@@ -545,12 +548,18 @@ fn install_binary(source: &Path, target: &Path) -> Result<PathBuf> {
     Ok(target.canonicalize()?)
 }
 
-fn install_claude_command(path: &Path) -> Result<()> {
+fn install_claude_command(path: &Path) -> Result<bool> {
+    if path.exists() {
+        let existing = fs::read_to_string(path).unwrap_or_default();
+        if !existing.contains("<!-- artemis-arma-managed -->") {
+            return Ok(false);
+        }
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     fs::write(path, CLAUDE_ARTEMIS_CMD_BODY)?;
-    Ok(())
+    Ok(true)
 }
 
 fn remove_claude_command(path: &Path) -> Result<bool> {

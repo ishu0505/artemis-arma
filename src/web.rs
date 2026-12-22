@@ -1,7 +1,7 @@
 use crate::{
     Result,
     ipc::control_request_args,
-    paths::{load_pinned_sessions, update_pinned_session},
+    paths::{load_pinned_sessions, prune_pinned_sessions, update_pinned_session},
     radar::{RADAR_INTERVAL, RadarProcess, RadarScanner, deduplicate_radar},
 };
 use serde_json::{Value, json};
@@ -647,7 +647,31 @@ fn handle_post_deregister(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {
 }
 
 fn handle_post_deregister_idle(ctx: &WebContext) -> HttpResponse {
-    handle_control(ctx, &["deregister".into(), "idle".into()])
+    let response = handle_control(ctx, &["deregister".into(), "idle".into()]);
+    if response.status == 200
+        && let Ok(raw) = control_request_args(&ctx.control_socket, &["status-json".into()])
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+    {
+        let valid_ids: BTreeSet<i64> = val
+            .get("sessions")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|row| row.get("id").and_then(Value::as_i64))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(path) = ctx.pinned_file.as_deref() {
+            if let Ok(pruned) = prune_pinned_sessions(path, &valid_ids)
+                && let Ok(mut guard) = ctx.pinned_ids.lock()
+            {
+                *guard = pruned;
+            }
+        } else if let Ok(mut guard) = ctx.pinned_ids.lock() {
+            guard.retain(|id| valid_ids.contains(id));
+        }
+    }
+    response
 }
 
 fn handle_post_pin(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {

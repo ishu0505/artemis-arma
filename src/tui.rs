@@ -643,8 +643,7 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
             Some(VisibleRow::Tracked(session)) => {
                 let id = session.id;
                 let args = vec!["deregister".into(), id.to_string()];
-                send_action(state, socket, &args);
-                if state.pinned_ids.contains(&id) {
+                if send_action(state, socket, &args) && state.pinned_ids.contains(&id) {
                     let _ = state.toggle_pin(id);
                 }
             }
@@ -757,14 +756,17 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
     false
 }
 
-fn send_action(state: &mut TuiState, socket: &Path, args: &[String]) {
+fn send_action(state: &mut TuiState, socket: &Path, args: &[String]) -> bool {
     match control_request_args(socket, args) {
         Ok(reply) => {
             let line = reply.lines().next().unwrap_or("ok").trim().to_owned();
+            let ok = !line.starts_with("error:");
             state.banner = Some(line);
+            ok
         }
         Err(error) => {
             state.banner = Some(format!("error: {error}"));
+            false
         }
     }
 }

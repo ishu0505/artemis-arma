@@ -364,7 +364,9 @@ impl IpcServer {
             let scope = detect_git_root(&canonical_cwd).unwrap_or(canonical_cwd);
             let key = SessionKey::new(provider, provider_id, scope)?;
             let id = service.register(&key, now)?;
-            self.revoked_discovery.remove(&id);
+            if self.revoked_discovery.contains(&id) {
+                return Err("capability revoked".into());
+            }
             if let Some(branch) = detect_git_branch(&key.scope) {
                 let _ = service.metadata(id, "branch", Some(&branch));
             }

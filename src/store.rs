@@ -57,7 +57,7 @@ impl Store {
         )?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS sessions (
-                id INTEGER PRIMARY KEY,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 provider TEXT NOT NULL,
                 provider_id TEXT NOT NULL,
                 scope TEXT NOT NULL,
