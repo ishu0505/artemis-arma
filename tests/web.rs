@@ -1,5 +1,6 @@
 use artemis_arma::{
     Result,
+    tui::TuiState,
     web::{WebServer, constant_time_eq, parse_http_request, validate_host, validate_origin},
 };
 use serde_json::{Value, json};
@@ -310,6 +311,93 @@ fn web_server_sandbox_security_and_end_to_end_controls() -> Result<()> {
     let _ = handle.join();
     run_cli(&["stop"])?;
     assert!(daemon.wait()?.success());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn concurrent_tui_and_web_pins_stay_in_sync_and_save_error_preserves_memory() -> Result<()> {
+    let root = temp_dir("web-tui-pin-sync")?;
+    let pin_file = root.join("pinned-sessions.json");
+    let dummy_sock = root.join("missing-control.sock");
+
+    let server = WebServer::bind_with_pins(
+        dummy_sock.clone(),
+        0,
+        None,
+        Some(pin_file.clone()),
+        false,
+    )?;
+    let port = server.port();
+    let token = server.token().to_owned();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let handle = thread::spawn(move || {
+        let _ = server.serve_until(stop_bg);
+    });
+
+    let mut tui = TuiState::new(None);
+    tui.attach_pinned_file(pin_file.clone());
+
+    // 1. Web UI pins #1 -> TUI reloads from disk and sees #1, then TUI pins #2 without clobbering #1.
+    let body = json!({"session_id": 1, "pinned": true}).to_string();
+    let (status, _, _) = raw_http(
+        port,
+        &format!(
+            "POST /api/pin HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Artemis-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    )?;
+    assert_eq!(status, 200);
+
+    tui.reload_pinned_from_disk();
+    assert!(tui.pinned_ids.contains(&1));
+    assert!(tui.toggle_pin(2)?);
+
+    // 2. Web UI GET /api/state immediately reflects both {1, 2} from disk.
+    let (status, _, resp_body) = raw_http(
+        port,
+        &format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Artemis-Token: {token}\r\n\r\n"),
+    )?;
+    assert_eq!(status, 200);
+    let state: Value = serde_json::from_str(&resp_body)?;
+    assert_eq!(state["pinned_ids"], json!([1, 2]));
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = handle.join();
+
+    // 3. Disk save failure (pin path is an existing directory) returns 500 and does NOT mutate memory.
+    let bad_pin_dir = root.join("pin-dir-not-file");
+    fs::create_dir_all(&bad_pin_dir)?;
+    let err_server = WebServer::bind_with_pins(dummy_sock, 0, None, Some(bad_pin_dir), false)?;
+    let err_port = err_server.port();
+    let err_token = err_server.token().to_owned();
+    let err_stop = Arc::new(AtomicBool::new(false));
+    let err_stop_bg = Arc::clone(&err_stop);
+    let err_handle = thread::spawn(move || {
+        let _ = err_server.serve_until(err_stop_bg);
+    });
+
+    let body = json!({"session_id": 7, "pinned": true}).to_string();
+    let (status, _, _) = raw_http(
+        err_port,
+        &format!(
+            "POST /api/pin HTTP/1.1\r\nHost: 127.0.0.1:{err_port}\r\nOrigin: http://127.0.0.1:{err_port}\r\nX-Artemis-Token: {err_token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    )?;
+    assert_eq!(status, 500);
+
+    let (status, _, resp_body) = raw_http(
+        err_port,
+        &format!("GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{err_port}\r\nX-Artemis-Token: {err_token}\r\n\r\n"),
+    )?;
+    assert_eq!(status, 200);
+    let after_err: Value = serde_json::from_str(&resp_body)?;
+    assert_eq!(after_err["pinned_ids"], json!([]));
+
+    err_stop.store(true, Ordering::Relaxed);
+    let _ = err_handle.join();
     fs::remove_dir_all(root)?;
     Ok(())
 }

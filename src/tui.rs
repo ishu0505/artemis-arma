@@ -1,7 +1,7 @@
 use crate::{
     Result,
     ipc::control_request_args,
-    paths::{load_pinned_sessions, save_pinned_sessions},
+    paths::{load_pinned_sessions, toggle_pinned_session},
     radar::{RADAR_INTERVAL, RadarProcess, RadarScanner, deduplicate_radar},
 };
 use crossterm::{
@@ -118,6 +118,7 @@ pub struct TuiState {
     pub pinned_ids: BTreeSet<i64>,
     pinned_file: Option<PathBuf>,
     pub session_view: SessionView,
+    initial_view_resolved: bool,
     pub pending: Vec<PendingSnapshot>,
     pub rules: Vec<RuleSnapshot>,
     pub history: Vec<HistorySnapshot>,
@@ -143,6 +144,7 @@ impl TuiState {
             pinned_ids: BTreeSet::new(),
             pinned_file: None,
             session_view: SessionView::All,
+            initial_view_resolved: false,
             pending: Vec::new(),
             rules: Vec::new(),
             history: Vec::new(),
@@ -160,30 +162,40 @@ impl TuiState {
     /// Attach a persistence file for pinned ("Active" tab) session IDs and load existing pins.
     pub fn attach_pinned_file(&mut self, path: PathBuf) {
         self.pinned_ids = load_pinned_sessions(&path);
-        if !self.pinned_ids.is_empty() {
-            self.session_view = SessionView::Active;
-        }
         self.pinned_file = Some(path);
     }
 
-    /// Pin or unpin a tracked session ID; returns true if the session is now pinned.
-    pub fn toggle_pin(&mut self, session_id: i64) -> bool {
-        let now_pinned = if self.pinned_ids.contains(&session_id) {
+    /// Reload pinned session IDs from disk so changes made in Web UI appear live in TUI.
+    pub fn reload_pinned_from_disk(&mut self) {
+        if let Some(path) = self.pinned_file.as_deref() {
+            let reloaded = load_pinned_sessions(path);
+            if reloaded != self.pinned_ids {
+                self.pinned_ids = reloaded;
+                self.sync_selection();
+            }
+        }
+    }
+
+    /// Pin or unpin a tracked session ID; persists before updating memory when a pin file is attached.
+    pub fn toggle_pin(&mut self, session_id: i64) -> Result<bool> {
+        let now_pinned = if let Some(path) = self.pinned_file.as_deref() {
+            let (pinned, updated) = toggle_pinned_session(path, session_id)?;
+            self.pinned_ids = updated;
+            pinned
+        } else if self.pinned_ids.contains(&session_id) {
             self.pinned_ids.remove(&session_id);
             false
         } else {
             self.pinned_ids.insert(session_id);
             true
         };
-        if let Some(path) = self.pinned_file.as_deref() {
-            let _ = save_pinned_sessions(path, &self.pinned_ids);
-        }
         self.sync_selection();
-        now_pinned
+        Ok(now_pinned)
     }
 
     /// Toggle between the Active (pinned-only) view and the All sessions view.
     pub fn toggle_session_view(&mut self) {
+        self.initial_view_resolved = true;
         self.session_view = match self.session_view {
             SessionView::All => SessionView::Active,
             SessionView::Active => SessionView::All,
@@ -340,6 +352,14 @@ impl TuiState {
             .map(|rows| rows.iter().filter_map(parse_pending).collect())
             .unwrap_or_default();
         self.daemon_online = true;
+        if !self.initial_view_resolved {
+            self.initial_view_resolved = true;
+            if self.filter.trim().is_empty()
+                && self.sessions.iter().any(|s| self.pinned_ids.contains(&s.id))
+            {
+                self.session_view = SessionView::Active;
+            }
+        }
         self.recompute_unhooked();
         self.sync_selection();
         Ok(())
@@ -459,6 +479,7 @@ fn row_selection(row: &VisibleRow<'_>) -> RowSelection {
 }
 
 fn refresh(state: &mut TuiState, socket: &Path) {
+    state.reload_pinned_from_disk();
     match control_request_args(socket, &["status-json".into()]) {
         Ok(raw) => {
             if let Err(error) = state.apply_status_json(&raw) {
@@ -611,12 +632,13 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
             Some(VisibleRow::Tracked(session)) => {
                 let id = session.id;
                 let name = session.name.clone();
-                let pinned = state.toggle_pin(id);
-                state.banner = Some(if pinned {
-                    format!("pinned #{id} ({name}) to Active tab")
-                } else {
-                    format!("unpinned #{id} ({name}) from Active tab")
-                });
+                match state.toggle_pin(id) {
+                    Ok(true) => state.banner = Some(format!("pinned #{id} ({name}) to Active tab")),
+                    Ok(false) => {
+                        state.banner = Some(format!("unpinned #{id} ({name}) from Active tab"))
+                    }
+                    Err(error) => state.banner = Some(format!("save pins failed: {error}")),
+                }
             }
             Some(VisibleRow::Unhooked(_)) => {
                 state.banner = Some(UNHOOKED_READONLY_MSG.into());

@@ -1,7 +1,7 @@
 use crate::{
     Result,
     ipc::control_request_args,
-    paths::{load_pinned_sessions, save_pinned_sessions},
+    paths::{load_pinned_sessions, update_pinned_session},
     radar::{RADAR_INTERVAL, RadarProcess, RadarScanner, deduplicate_radar},
 };
 use serde_json::{Value, json};
@@ -504,11 +504,18 @@ fn handle_get_state(ctx: &WebContext) -> HttpResponse {
         })
         .collect();
 
-    let pinned_ids: Vec<i64> = ctx
-        .pinned_ids
-        .lock()
-        .map(|guard| guard.iter().copied().collect())
-        .unwrap_or_default();
+    let pinned_ids: Vec<i64> = if let Some(path) = ctx.pinned_file.as_deref() {
+        let from_disk = load_pinned_sessions(path);
+        if let Ok(mut guard) = ctx.pinned_ids.lock() {
+            *guard = from_disk.clone();
+        }
+        from_disk.into_iter().collect()
+    } else {
+        ctx.pinned_ids
+            .lock()
+            .map(|guard| guard.iter().copied().collect())
+            .unwrap_or_default()
+    };
 
     HttpResponse::json(
         200,
@@ -628,15 +635,21 @@ fn handle_post_pin(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {
     let Ok(mut guard) = ctx.pinned_ids.lock() else {
         return HttpResponse::error(500, "Internal Server Error", "pin lock poisoned");
     };
-    if pinned {
+    if let Some(path) = ctx.pinned_file.as_deref() {
+        match update_pinned_session(path, id, pinned) {
+            Ok(updated) => *guard = updated,
+            Err(error) => {
+                return HttpResponse::error(
+                    500,
+                    "Internal Server Error",
+                    &format!("save pins failed: {error}"),
+                );
+            }
+        }
+    } else if pinned {
         guard.insert(id);
     } else {
         guard.remove(&id);
-    }
-    if let Some(path) = ctx.pinned_file.as_deref()
-        && let Err(error) = save_pinned_sessions(path, &guard)
-    {
-        return HttpResponse::error(500, "Internal Server Error", &format!("save pins failed: {error}"));
     }
     let pinned_ids: Vec<i64> = guard.iter().copied().collect();
     let msg = if pinned {

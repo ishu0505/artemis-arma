@@ -508,11 +508,29 @@ fn tui_pin_active_tab_search_by_name_and_persistence() -> Result<()> {
     assert_eq!(state.visible_rows().len(), 1);
     assert_eq!(state.selected_session().unwrap().name, "billing-api");
 
-    // A fresh TuiState attached to the same pin file loads the pin and opens in Active view.
+    // A fresh TuiState attached to the same pin file opens in Active view once matching session #2 arrives.
     let mut reloaded = TuiState::new(None);
-    reloaded.attach_pinned_file(pin_file);
+    reloaded.attach_pinned_file(pin_file.clone());
+    reloaded.apply_status_json(&payload.to_string())?;
     assert_eq!(reloaded.session_view, SessionView::Active);
     assert!(reloaded.pinned_ids.contains(&2));
+
+    // Explicit CLI --search filter overrides auto-Active so matching unpinned sessions are visible.
+    let mut searched = TuiState::new(Some("billing".into()));
+    searched.attach_pinned_file(pin_file.clone());
+    searched.apply_status_json(&payload.to_string())?;
+    assert_eq!(searched.session_view, SessionView::All);
+    assert_eq!(searched.visible_rows().len(), 1);
+    assert_eq!(searched.selected_session().unwrap().name, "billing-api");
+
+    // Stale/deleted pinned IDs must NOT trap the user on an empty Active tab.
+    let stale_file = root.join("stale-pins.json");
+    fs::write(&stale_file, "[99]\n")?;
+    let mut stale_state = TuiState::new(None);
+    stale_state.attach_pinned_file(stale_file);
+    stale_state.apply_status_json(&payload.to_string())?;
+    assert_eq!(stale_state.session_view, SessionView::All);
+    assert_eq!(stale_state.visible_rows().len(), 2);
 
     fs::remove_dir_all(root)?;
     Ok(())

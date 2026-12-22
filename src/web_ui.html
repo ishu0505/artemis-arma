@@ -567,9 +567,13 @@ tr.unhooked { color: var(--muted); background: #141720; }
         el("filter").value = state.initial_filter;
         filterInitialized = true;
       }
-      if (!sessionViewChosen && (state.pinned_ids || []).length > 0) {
-        setSessionView("active", false);
+      if (!sessionViewChosen) {
         sessionViewChosen = true;
+        const pinnedSet = new Set(state.pinned_ids || []);
+        const hasMatchingPinned = (state.sessions || []).some((s) => pinnedSet.has(s.id));
+        if (!state.initial_filter && hasMatchingPinned) {
+          setSessionView("active", false);
+        }
       }
       const pill = el("daemon-pill");
       if (state.daemon_online) {
