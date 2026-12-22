@@ -102,20 +102,19 @@ impl Oracle {
                     Some(Effect::Block),
                     "INV-2 violated (approved despite effective Block) on trace {trace:?}: {res:?}"
                 );
-                // INV-4: Whitelist requires effective Allow.
+                // INV-4 & INV-5: Whitelist requires effective Allow and Eligible request.
                 if self.mode == Mode::Whitelist {
                     assert_eq!(
                         self.effective_effect(),
                         Some(Effect::Allow),
                         "INV-4 violated (approved in Whitelist without Allow) on trace {trace:?}: {res:?}"
                     );
+                    assert_eq!(
+                        eligibility,
+                        Some(Eligibility::Eligible),
+                        "INV-5 violated (approved non-eligible {eligibility:?} in Whitelist) on trace {trace:?}: {res:?}"
+                    );
                 }
-                // INV-5: Ineligible/Uncertain requests are never approved.
-                assert_eq!(
-                    eligibility,
-                    Some(Eligibility::Eligible),
-                    "INV-5 violated (approved non-eligible {eligibility:?}) on trace {trace:?}: {res:?}"
-                );
             }
         }
     }

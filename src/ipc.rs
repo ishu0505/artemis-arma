@@ -1,6 +1,6 @@
 use crate::{
     Result,
-    model::{Eligibility, Moment, Request, SessionKey},
+    model::{Eligibility, Mode, Moment, Request, SessionKey},
     paths::{detect_git_branch, detect_git_root},
     service::{Resolution, Service, Submission},
 };
@@ -386,9 +386,9 @@ impl IpcServer {
             return Err("invalid request fields".into());
         }
         let canonical_cwd = PathBuf::from(request_fields[6]).canonicalize()?;
-        let existing_live = service
-            .status(now)?
-            .into_iter()
+        let statuses = service.status(now)?;
+        let existing_live = statuses
+            .iter()
             .filter(|row| {
                 row.live
                     && row.session.key.provider == *provider
@@ -396,6 +396,14 @@ impl IpcServer {
                     && canonical_cwd.starts_with(&row.session.key.scope)
             })
             .max_by_key(|row| row.session.key.scope.as_os_str().len())
+            .or_else(|| {
+                statuses.iter().find(|row| {
+                    row.live
+                        && row.active_mode == Mode::All
+                        && row.session.key.provider == *provider
+                        && row.session.key.provider_id == *provider_id
+                })
+            })
             .map(|row| row.session.id);
 
         let Some(session_id) = existing_live else {

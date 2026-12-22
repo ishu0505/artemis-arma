@@ -303,16 +303,6 @@ impl Service {
         if live.mode == Mode::Native {
             return Ok(Policy::Fallback("native-mode".into()));
         }
-        if request.eligibility != Eligibility::Eligible
-            || !request.cwd.starts_with(&session.key.scope)
-        {
-            return Ok(Policy::Fallback("ineligible-or-uncertain-scope".into()));
-        }
-        if request.category == "shell"
-            && (request.command_type.is_none() || request.operation.is_none())
-        {
-            return Ok(Policy::Fallback("incomplete-command-classification".into()));
-        }
 
         let mut effective = BTreeMap::new();
         for rule in self.store.rules(session.id)? {
@@ -327,11 +317,21 @@ impl Service {
                 Effect::Suppress => {}
             }
         }
-        if let Some(reason) = allow {
-            return Ok(Policy::Approve(format!("whitelist:{reason}")));
-        }
         if live.mode == Mode::All {
             return Ok(Policy::Approve("approve-all".into()));
+        }
+        if request.eligibility != Eligibility::Eligible
+            || !request.cwd.starts_with(&session.key.scope)
+        {
+            return Ok(Policy::Fallback("ineligible-or-uncertain-scope".into()));
+        }
+        if request.category == "shell"
+            && (request.command_type.is_none() || request.operation.is_none())
+        {
+            return Ok(Policy::Fallback("incomplete-command-classification".into()));
+        }
+        if let Some(reason) = allow {
+            return Ok(Policy::Approve(format!("whitelist:{reason}")));
         }
         Ok(Policy::Fallback("no-whitelist-match".into()))
     }
