@@ -437,3 +437,53 @@ fn discovery_reuses_parent_session_in_subdirectory_and_honors_revoke() -> Result
     fs::remove_file(cap_path)?;
     fixture.cleanup()
 }
+
+#[test]
+fn discovery_out_of_scope_all_fallback_excludes_revoked_and_rejects_ambiguous() -> Result<()> {
+    let mut fixture = Fixture::new_profile(true)?;
+    let cap_path = fixture.directory.join("hook.cap");
+    fixture.server.issue_discovery_file(&cap_path)?;
+    let token = fs::read_to_string(&cap_path)?.trim().to_owned();
+
+    let scope_a = root().join("src");
+    let scope_b = root().join("tests");
+    let outside = root().parent().unwrap().to_path_buf();
+
+    let s1 = fixture
+        .service
+        .register(&SessionKey::new("claude", "shared-id", scope_a)?, fixture.now)?;
+    let s2 = fixture
+        .service
+        .register(&SessionKey::new("claude", "shared-id", scope_b)?, fixture.now)?;
+    fixture.service.set_mode(s1, Mode::All, 5, fixture.now)?;
+    fixture.service.set_mode(s2, Mode::All, 5, fixture.now)?;
+
+    // Ambiguous: two live unrevoked sessions share (claude, shared-id) -> fail closed.
+    let ambiguous = fixture.connect(
+        0,
+        &token,
+        &format!(
+            "hook\tclaude\tshared-id\treq-amb\tBash\tshell\t-\t-\tuncertain\t{}",
+            outside.display()
+        ),
+    )?;
+    fixture.poll(0)?;
+    assert_eq!(reply(ambiguous)?, "FALLBACK\tinvalid-or-unauthorized\n");
+
+    // Revoking s1 leaves s2 as the sole live non-revoked Mode::All session -> approves out-of-scope.
+    fixture.server.revoke_token(s1);
+    let after_revoke = fixture.connect(
+        0,
+        &token,
+        &format!(
+            "hook\tclaude\tshared-id\treq-ok\tBash\tshell\t-\t-\tuncertain\t{}",
+            outside.display()
+        ),
+    )?;
+    fixture.poll(1)?;
+    fixture.poll(7)?;
+    assert_eq!(reply(after_revoke)?, "APPROVAL\tapprove-all\n");
+
+    fs::remove_file(cap_path)?;
+    fixture.cleanup()
+}

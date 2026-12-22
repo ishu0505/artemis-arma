@@ -202,7 +202,8 @@ fn uncertainty_scope_and_stale_sessions_fall_back() -> Result<()> {
         Submission::Fallback(_)
     ));
 
-    // In All mode, all non-blacklisted requests are approved regardless of eligibility, classification, or cwd.
+    // In All mode, non-blacklisted uncertain/out-of-scope requests are approved,
+    // but Eligibility::Ineligible (human-input gates) and active shell blacklists still fall back.
     service.set_mode(a, Mode::All, 500, now)?;
     let mut all_uncertain = request("all-uncertain", "git:status");
     all_uncertain.eligibility = Eligibility::Uncertain;
@@ -212,6 +213,28 @@ fn uncertainty_scope_and_stale_sessions_fall_back() -> Result<()> {
     let approved = service.advance(later(now, 500))?;
     assert_eq!(approved.len(), 1);
     assert!(approved[0].approved);
+
+    let mut ineligible = request("all-ineligible", "git:status");
+    ineligible.tool = "AskUserQuestion".into();
+    ineligible.category = "other".into();
+    ineligible.command_type = None;
+    ineligible.operation = None;
+    ineligible.eligibility = Eligibility::Ineligible;
+    assert_eq!(
+        service.submit(a, ineligible, later(now, 500))?,
+        Submission::Fallback("ineligible-tool".into())
+    );
+
+    service.set_rule(rule(0, "operation", "git:push", Effect::Block), later(now, 500))?;
+    let mut unclassified_with_block = request("all-unclassified-block", "git:status");
+    unclassified_with_block.command_type = None;
+    unclassified_with_block.operation = None;
+    unclassified_with_block.eligibility = Eligibility::Uncertain;
+    assert_eq!(
+        service.submit(a, unclassified_with_block, later(now, 500))?,
+        Submission::Fallback("unclassified-shell-with-active-blacklist".into())
+    );
+    service.remove_rule(0, "operation", "git:push", later(now, 500))?;
 
     // Stale sessions still expire pending requests and reject mode changes.
     let stale_base = later(now, 500);

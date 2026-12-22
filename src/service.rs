@@ -303,6 +303,9 @@ impl Service {
         if live.mode == Mode::Native {
             return Ok(Policy::Fallback("native-mode".into()));
         }
+        if request.eligibility == Eligibility::Ineligible {
+            return Ok(Policy::Fallback("ineligible-tool".into()));
+        }
 
         let mut effective = BTreeMap::new();
         for rule in self.store.rules(session.id)? {
@@ -318,6 +321,13 @@ impl Service {
             }
         }
         if live.mode == Mode::All {
+            if request.category == "shell"
+                && has_uncheckable_shell_blacklist(&effective, request)
+            {
+                return Ok(Policy::Fallback(
+                    "unclassified-shell-with-active-blacklist".into(),
+                ));
+            }
             return Ok(Policy::Approve("approve-all".into()));
         }
         if request.eligibility != Eligibility::Eligible
@@ -501,4 +511,22 @@ impl Service {
     pub fn history(&self, now: Moment) -> Result<Vec<HistoryRow>> {
         self.store.history(now.wall_ms)
     }
+}
+
+fn has_uncheckable_shell_blacklist(
+    effective: &BTreeMap<(String, String), Rule>,
+    request: &Request,
+) -> bool {
+    for rule in effective.values() {
+        if rule.effect != Effect::Block {
+            continue;
+        }
+        if rule.field == "command" && request.command_type.is_none() {
+            return true;
+        }
+        if rule.field == "operation" && request.operation.is_none() {
+            return true;
+        }
+    }
+    false
 }
