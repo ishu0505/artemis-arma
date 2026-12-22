@@ -124,6 +124,14 @@ impl RadarState {
     }
 }
 
+struct ConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Loopback-only local HTTP server for the clickable Artemis Arma web dashboard.
 pub struct WebServer {
     listener: TcpListener,
@@ -185,10 +193,10 @@ impl WebServer {
                         continue;
                     }
                     let ctx = Arc::clone(&self.ctx);
-                    let active_bg = Arc::clone(&active);
+                    let guard = ConnGuard(Arc::clone(&active));
                     thread::spawn(move || {
+                        let _guard = guard;
                         handle_connection(stream, &ctx);
-                        active_bg.fetch_sub(1, Ordering::AcqRel);
                     });
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -255,8 +263,12 @@ pub fn parse_http_request(stream: impl Read) -> std::result::Result<HttpRequest,
     let mut head_bytes = 0usize;
     let mut request_line = String::new();
     let n = read_bounded_line(&mut reader, &mut request_line, MAX_HEAD_BYTES)?;
-    if n == 0 {
-        return Err(HttpResponse::error(400, "Bad Request", "empty request"));
+    if n == 0 || !request_line.ends_with('\n') {
+        return Err(HttpResponse::error(
+            400,
+            "Bad Request",
+            "incomplete request line",
+        ));
     }
     head_bytes += n;
 
@@ -292,6 +304,13 @@ pub fn parse_http_request(stream: impl Read) -> std::result::Result<HttpRequest,
             ));
         }
         let read = read_bounded_line(&mut reader, &mut line, remaining)?;
+        if read == 0 || !line.ends_with('\n') {
+            return Err(HttpResponse::error(
+                400,
+                "Bad Request",
+                "incomplete headers",
+            ));
+        }
         head_bytes += read;
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
@@ -517,8 +536,8 @@ fn handle_post_mode(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {
     let Some(delay) = body.get("delay_ms").and_then(Value::as_u64) else {
         return HttpResponse::error(400, "Bad Request", "missing delay_ms");
     };
-    if !(5..=60_000).contains(&delay) {
-        return HttpResponse::error(400, "Bad Request", "delay_ms must be between 5 and 60000");
+    if !(1..=60_000).contains(&delay) {
+        return HttpResponse::error(400, "Bad Request", "delay_ms must be between 1 and 60000");
     }
     handle_control(
         ctx,
@@ -656,13 +675,19 @@ pub fn validate_host(host: Option<&str>, port: u16) -> bool {
         return false;
     };
     let lower = host.to_ascii_lowercase();
-    lower == format!("127.0.0.1:{port}") || lower == format!("localhost:{port}")
+    if lower == format!("127.0.0.1:{port}") || lower == format!("localhost:{port}") {
+        return true;
+    }
+    port == 80 && (lower == "127.0.0.1" || lower == "localhost")
 }
 
 /// Validate that an `Origin` header matches loopback on the exact bound port (blocks CSRF).
 pub fn validate_origin(origin: &str, port: u16) -> bool {
     let lower = origin.to_ascii_lowercase();
-    lower == format!("http://127.0.0.1:{port}") || lower == format!("http://localhost:{port}")
+    if lower == format!("http://127.0.0.1:{port}") || lower == format!("http://localhost:{port}") {
+        return true;
+    }
+    port == 80 && (lower == "http://127.0.0.1" || lower == "http://localhost")
 }
 
 /// Compare two byte slices in constant time without early exit on content mismatch.

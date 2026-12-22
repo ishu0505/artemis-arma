@@ -52,20 +52,37 @@ fn raw_http(port: u16, request: &str) -> Result<(u16, String, String)> {
 fn validates_host_origin_token_and_http_parser_bounds() {
     assert!(validate_host(Some("127.0.0.1:8080"), 8080));
     assert!(validate_host(Some("LOCALHOST:8080"), 8080));
+    assert!(validate_host(Some("127.0.0.1"), 80));
+    assert!(validate_host(Some("localhost"), 80));
+    assert!(!validate_host(Some("127.0.0.1"), 8080));
     assert!(!validate_host(None, 8080));
     assert!(!validate_host(Some("127.0.0.1:9999"), 8080));
     assert!(!validate_host(Some("evil.com:8080"), 8080));
     assert!(!validate_host(Some("127.0.0.1.evil.com:8080"), 8080));
+    assert!(!validate_host(Some("127.0.0.1@evil.com:8080"), 8080));
 
     assert!(validate_origin("http://127.0.0.1:8080", 8080));
     assert!(validate_origin("http://localhost:8080", 8080));
+    assert!(validate_origin("http://127.0.0.1", 80));
+    assert!(validate_origin("http://localhost", 80));
+    assert!(!validate_origin("http://127.0.0.1", 8080));
     assert!(!validate_origin("https://127.0.0.1:8080", 8080));
     assert!(!validate_origin("http://evil.com", 8080));
     assert!(!validate_origin("http://localhost:8080.evil.com", 8080));
+    assert!(!validate_origin("null", 8080));
 
     assert!(constant_time_eq(b"secret", b"secret"));
     assert!(!constant_time_eq(b"secret", b"secreT"));
     assert!(!constant_time_eq(b"secret", b"short"));
+
+    // Exhaustive prefix truncation invariant: every truncated prefix before `\r\n\r\n` must fail with 400.
+    let valid_post = b"POST /api/off-all HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nX-Artemis-Token: abc\r\n\r\n";
+    assert!(parse_http_request(&valid_post[..]).is_ok());
+    for prefix_len in 0..valid_post.len() {
+        let err = parse_http_request(&valid_post[..prefix_len])
+            .expect_err(&format!("prefix len {prefix_len} must be rejected as incomplete"));
+        assert_eq!(err.status, 400);
+    }
 
     // Rejects Transfer-Encoding: chunked, duplicate headers, non-relative targets, oversized bodies.
     let chunked = b"POST /api/off-all HTTP/1.1\r\nHost: 127.0.0.1:80\r\nTransfer-Encoding: chunked\r\n\r\n";
@@ -210,7 +227,11 @@ fn web_server_sandbox_security_and_end_to_end_controls() -> Result<()> {
         400
     );
 
-    // 6. Valid mode, rename, rule add/remove, and off-all round-trip cleanly against the daemon.
+    // 6. Valid mode (including 1ms boundary matching Service::set_mode), rename, rule add/remove, and off-all round-trip cleanly.
+    assert_eq!(
+        post("/api/mode", &json!({"session_id": 1, "mode": "whitelist", "delay_ms": 1}))?.0,
+        200
+    );
     assert_eq!(
         post("/api/mode", &json!({"session_id": 1, "mode": "whitelist", "delay_ms": 2000}))?.0,
         200

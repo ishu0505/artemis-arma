@@ -216,6 +216,10 @@ tr.unhooked { color: var(--muted); background: #141720; }
   let activeTab = "rules";
   let filterInitialized = false;
   let lastState = null;
+  let lastSessionsKey = "";
+  let lastPendingKey = "";
+  let stateInFlight = false;
+  let stateSeq = 0;
   let bannerTimer = null;
 
   const el = (id) => document.getElementById(id);
@@ -257,6 +261,9 @@ tr.unhooked { color: var(--muted); background: #141720; }
   }
 
   function renderPending(pending) {
+    const key = JSON.stringify(pending);
+    if (key === lastPendingKey) return;
+    lastPendingKey = key;
     const card = el("pending-card");
     const list = el("pending-list");
     list.replaceChildren();
@@ -292,10 +299,12 @@ tr.unhooked { color: var(--muted); background: #141720; }
     return textParts.some((v) => v && String(v).toLowerCase().includes(needle));
   }
 
-  function renderSessions(state) {
+  function renderSessions(state, force) {
     const needle = el("filter").value.trim().toLowerCase();
     const tbody = el("sessions-body");
-    tbody.replaceChildren();
+    if (!force && document.activeElement && document.activeElement.tagName === "SELECT" && tbody.contains(document.activeElement)) {
+      return;
+    }
 
     const sessions = (state.sessions || []).filter((s) =>
       matchesFilter([s.scope, s.name, s.provider, s.provider_id, s.branch], needle)
@@ -303,6 +312,13 @@ tr.unhooked { color: var(--muted); background: #141720; }
     const unhooked = (state.unhooked || []).filter((u) =>
       matchesFilter([u.scope, u.provider, u.branch, "unhooked"], needle)
     );
+
+    const key = JSON.stringify([sessions, unhooked]);
+    if (!force && key === lastSessionsKey) {
+      return;
+    }
+    lastSessionsKey = key;
+    tbody.replaceChildren();
 
     el("sessions-title").textContent = unhooked.length
       ? "Sessions (" + sessions.length + " tracked, " + unhooked.length + " unhooked)"
@@ -351,6 +367,9 @@ tr.unhooked { color: var(--muted); background: #141720; }
         if (d === s.delay_ms) opt.selected = true;
         sel.appendChild(opt);
       }
+      sel.addEventListener("blur", () => {
+        if (lastState) renderSessions(lastState, false);
+      });
       sel.addEventListener("change", () => runAction("/api/mode", {
         session_id: s.id,
         mode: s.active_mode,
@@ -371,6 +390,7 @@ tr.unhooked { color: var(--muted); background: #141720; }
       });
       const offBtn = mk("button", "Off");
       offBtn.type = "button";
+      offBtn.disabled = !s.live;
       offBtn.addEventListener("click", () => runAction("/api/off", { session_id: s.id }));
       actWrap.append(renBtn, offBtn);
       actTd.appendChild(actWrap);
@@ -488,13 +508,17 @@ tr.unhooked { color: var(--muted); background: #141720; }
     }
   }
 
-  async function refreshState() {
+  async function refreshState(fromTimer) {
     if (!token) {
       showBanner("Missing auth token — open the URL printed by `artemis-arma web`.", true);
       return;
     }
+    if (fromTimer && stateInFlight) return;
+    stateInFlight = true;
+    const seq = ++stateSeq;
     try {
       const state = await api("GET", "/api/state");
+      if (seq < stateSeq) return;
       lastState = state;
       if (!filterInitialized && state.initial_filter) {
         el("filter").value = state.initial_filter;
@@ -513,21 +537,28 @@ tr.unhooked { color: var(--muted); background: #141720; }
       const unhook = (state.unhooked || []).length;
       el("counts").textContent = "Live: " + live + " · Pending: " + pend + (unhook ? " · Unhooked: " + unhook : "");
       renderPending(state.pending || []);
-      renderSessions(state);
+      renderSessions(state, false);
       syncScopeOptions(state.sessions || []);
     } catch (err) {
-      showBanner(err.message, true);
+      if (seq >= stateSeq) {
+        const pill = el("daemon-pill");
+        pill.textContent = "○ Disconnected / Auth Expired";
+        pill.className = "pill offline";
+        showBanner(err.message, true);
+      }
+    } finally {
+      stateInFlight = false;
     }
   }
 
   async function refreshAll() {
-    await refreshState();
+    await refreshState(false);
     if (activeTab === "rules") await refreshRules();
     else await refreshHistory();
   }
 
   el("off-all").addEventListener("click", () => runAction("/api/off-all", {}));
-  el("filter").addEventListener("input", () => { if (lastState) renderSessions(lastState); });
+  el("filter").addEventListener("input", () => { if (lastState) renderSessions(lastState, true); });
   el("rules-scope").addEventListener("change", () => refreshRules());
   el("rule-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -562,7 +593,7 @@ tr.unhooked { color: var(--muted); background: #141720; }
 
   refreshAll();
   setInterval(() => {
-    if (!document.hidden) refreshState();
+    if (!document.hidden) refreshState(true);
   }, 400);
   setInterval(() => {
     if (!document.hidden) {
