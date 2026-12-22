@@ -116,6 +116,10 @@ tr.unhooked { color: var(--muted); background: #141720; }
 .bar-fill { height: 100%; background: var(--yellow); }
 .tabs { display: flex; gap: 6px; }
 .tab-btn.active { border-color: var(--blue); color: var(--blue); font-weight: 600; }
+.pin-btn { padding: 3px 8px; font-size: 13px; color: var(--muted); }
+.pin-btn.pinned { color: var(--yellow); border-color: var(--yellow); background: #2d2515; }
+.search-wrap { display: inline-flex; align-items: center; gap: 4px; }
+.search-wrap input { min-width: 240px; }
 .rule-form {
   display: flex;
   flex-wrap: wrap;
@@ -133,7 +137,10 @@ tr.unhooked { color: var(--muted); background: #141720; }
   <span id="daemon-pill" class="pill offline">Connecting...</span>
   <span id="counts" class="pill mono">Live: 0 · Pending: 0</span>
   <span class="spacer"></span>
-  <input id="filter" type="search" placeholder="Filter repo / branch / agent...">
+  <div class="search-wrap">
+    <input id="filter" type="search" placeholder="Search name, repo, branch, agent... (/)">
+    <button id="clear-filter" type="button" title="Clear search" style="display:none">×</button>
+  </div>
   <button id="off-all" class="btn-danger" type="button">OFF ALL</button>
 </header>
 <div id="banner" class="banner"></div>
@@ -146,14 +153,17 @@ tr.unhooked { color: var(--muted); background: #141720; }
 
   <section class="card">
     <div class="card-head">
-      <span id="sessions-title">Sessions</span>
-      <span class="mono" style="color:var(--muted)">Unhooked rows are read-only until first command</span>
+      <div class="tabs">
+        <button id="view-active" class="tab-btn" type="button">★ Active (0)</button>
+        <button id="view-all" class="tab-btn active" type="button">All Sessions (0)</button>
+      </div>
+      <span class="mono" style="color:var(--muted)">Star (☆) sessions in All to focus them in Active</span>
     </div>
     <div style="overflow-x:auto">
       <table>
         <thead>
           <tr>
-            <th>ID</th><th>Agent</th><th>Name</th><th>Folder (Branch)</th>
+            <th>Pin</th><th>ID</th><th>Agent</th><th>Name</th><th>Folder (Branch)</th>
             <th>State</th><th>Mode</th><th>Delay</th><th>Actions</th>
           </tr>
         </thead>
@@ -214,6 +224,8 @@ tr.unhooked { color: var(--muted); background: #141720; }
   }
 
   let activeTab = "rules";
+  let sessionView = "all";
+  let sessionViewChosen = false;
   let filterInitialized = false;
   let lastState = null;
   let lastSessionsKey = "";
@@ -299,35 +311,53 @@ tr.unhooked { color: var(--muted); background: #141720; }
     return textParts.some((v) => v && String(v).toLowerCase().includes(needle));
   }
 
+  function setSessionView(view, userInitiated) {
+    sessionView = view;
+    if (userInitiated) sessionViewChosen = true;
+    el("view-active").className = view === "active" ? "tab-btn active" : "tab-btn";
+    el("view-all").className = view === "all" ? "tab-btn active" : "tab-btn";
+    if (lastState) renderSessions(lastState, true);
+  }
+
   function renderSessions(state, force) {
     const needle = el("filter").value.trim().toLowerCase();
+    el("clear-filter").style.display = needle ? "" : "none";
     const tbody = el("sessions-body");
     if (!force && document.activeElement && document.activeElement.tagName === "SELECT" && tbody.contains(document.activeElement)) {
       return;
     }
 
-    const sessions = (state.sessions || []).filter((s) =>
-      matchesFilter([s.scope, s.name, s.provider, s.provider_id, s.branch], needle)
-    );
-    const unhooked = (state.unhooked || []).filter((u) =>
-      matchesFilter([u.scope, u.provider, u.branch, "unhooked"], needle)
-    );
+    const pinnedSet = new Set(state.pinned_ids || []);
+    const allSessions = state.sessions || [];
+    const activeTotal = allSessions.filter((s) => pinnedSet.has(s.id)).length;
+    const allTotal = allSessions.length + (state.unhooked || []).length;
+    el("view-active").textContent = "★ Active (" + activeTotal + ")";
+    el("view-all").textContent = "All Sessions (" + allTotal + ")";
 
-    const key = JSON.stringify([sessions, unhooked]);
+    const sessions = allSessions.filter((s) => {
+      if (sessionView === "active" && !pinnedSet.has(s.id)) return false;
+      return matchesFilter([s.scope, s.name, s.provider, s.provider_id, s.branch], needle);
+    });
+    const unhooked = sessionView === "active"
+      ? []
+      : (state.unhooked || []).filter((u) =>
+          matchesFilter([u.scope, u.provider, u.branch, "unhooked"], needle)
+        );
+
+    const key = JSON.stringify([sessionView, state.pinned_ids || [], sessions, unhooked]);
     if (!force && key === lastSessionsKey) {
       return;
     }
     lastSessionsKey = key;
     tbody.replaceChildren();
 
-    el("sessions-title").textContent = unhooked.length
-      ? "Sessions (" + sessions.length + " tracked, " + unhooked.length + " unhooked)"
-      : "Tracked Sessions (" + sessions.length + ")";
-
     if (!sessions.length && !unhooked.length) {
       const tr = mk("tr");
-      const td = mk("td", "No matching sessions yet.", "empty");
-      td.colSpan = 8;
+      const emptyMsg = sessionView === "active"
+        ? (needle ? "No pinned sessions match your search." : "No pinned sessions yet. Switch to All Sessions and click ☆ on the sessions you are working on.")
+        : "No matching sessions yet.";
+      const td = mk("td", emptyMsg, "empty");
+      td.colSpan = 9;
       tr.appendChild(td);
       tbody.appendChild(tr);
       return;
@@ -335,6 +365,18 @@ tr.unhooked { color: var(--muted); background: #141720; }
 
     for (const s of sessions) {
       const tr = mk("tr");
+      const isPinned = pinnedSet.has(s.id);
+      const pinTd = mk("td");
+      const pinBtn = mk("button", isPinned ? "★" : "☆", isPinned ? "pin-btn pinned" : "pin-btn");
+      pinBtn.type = "button";
+      pinBtn.title = isPinned ? "Remove from Active tab" : "Pin to Active tab";
+      pinBtn.addEventListener("click", () => runAction("/api/pin", {
+        session_id: s.id,
+        pinned: !isPinned,
+      }));
+      pinTd.appendChild(pinBtn);
+      tr.appendChild(pinTd);
+
       tr.appendChild(mk("td", "#" + s.id, "mono"));
       tr.appendChild(mk("td", s.provider, "mono"));
       tr.appendChild(mk("td", s.name));
@@ -401,6 +443,7 @@ tr.unhooked { color: var(--muted); background: #141720; }
 
     for (const u of unhooked) {
       const tr = mk("tr", null, "unhooked");
+      tr.appendChild(mk("td", "-", "mono"));
       tr.appendChild(mk("td", "-", "mono"));
       tr.appendChild(mk("td", u.provider, "mono"));
       tr.appendChild(mk("td", "waiting for 1st cmd"));
@@ -524,6 +567,14 @@ tr.unhooked { color: var(--muted); background: #141720; }
         el("filter").value = state.initial_filter;
         filterInitialized = true;
       }
+      if (!sessionViewChosen) {
+        sessionViewChosen = true;
+        const pinnedSet = new Set(state.pinned_ids || []);
+        const hasMatchingPinned = (state.sessions || []).some((s) => pinnedSet.has(s.id));
+        if (!state.initial_filter && hasMatchingPinned) {
+          setSessionView("active", false);
+        }
+      }
       const pill = el("daemon-pill");
       if (state.daemon_online) {
         pill.textContent = "● Daemon OK (" + state.profile + ")";
@@ -558,7 +609,20 @@ tr.unhooked { color: var(--muted); background: #141720; }
   }
 
   el("off-all").addEventListener("click", () => runAction("/api/off-all", {}));
+  el("view-active").addEventListener("click", () => setSessionView("active", true));
+  el("view-all").addEventListener("click", () => setSessionView("all", true));
   el("filter").addEventListener("input", () => { if (lastState) renderSessions(lastState, true); });
+  el("clear-filter").addEventListener("click", () => {
+    el("filter").value = "";
+    el("filter").focus();
+    if (lastState) renderSessions(lastState, true);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "/" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "SELECT") {
+      e.preventDefault();
+      el("filter").focus();
+    }
+  });
   el("rules-scope").addEventListener("change", () => refreshRules());
   el("rule-form").addEventListener("submit", async (e) => {
     e.preventDefault();

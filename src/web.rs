@@ -1,11 +1,12 @@
 use crate::{
     Result,
     ipc::control_request_args,
+    paths::{load_pinned_sessions, update_pinned_session},
     radar::{RADAR_INTERVAL, RadarProcess, RadarScanner, deduplicate_radar},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs::File,
     io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
@@ -105,6 +106,8 @@ struct WebContext {
     port: u16,
     token: String,
     initial_filter: String,
+    pinned_file: Option<PathBuf>,
+    pinned_ids: Mutex<BTreeSet<i64>>,
     radar: Mutex<RadarState>,
 }
 
@@ -146,17 +149,34 @@ impl WebServer {
         initial_filter: Option<String>,
         enable_radar: bool,
     ) -> Result<Self> {
+        Self::bind_with_pins(control_socket, port, initial_filter, None, enable_radar)
+    }
+
+    /// Bind strictly to `127.0.0.1:<port>` with optional shared pinned-sessions persistence.
+    pub fn bind_with_pins(
+        control_socket: PathBuf,
+        port: u16,
+        initial_filter: Option<String>,
+        pinned_file: Option<PathBuf>,
+        enable_radar: bool,
+    ) -> Result<Self> {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
         let listener = TcpListener::bind(addr)?;
         let actual_port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
         let token = generate_token()?;
         let scanner = enable_radar.then(|| RadarScanner::spawn(RADAR_INTERVAL));
+        let initial_pins = pinned_file
+            .as_deref()
+            .map(load_pinned_sessions)
+            .unwrap_or_default();
         let ctx = Arc::new(WebContext {
             control_socket,
             port: actual_port,
             token,
             initial_filter: initial_filter.unwrap_or_default(),
+            pinned_file,
+            pinned_ids: Mutex::new(initial_pins),
             radar: Mutex::new(RadarState {
                 scanner,
                 cached: Vec::new(),
@@ -212,12 +232,13 @@ impl WebServer {
 /// Launch the local web dashboard, optionally opening the default browser.
 pub fn run_web(
     control_socket: PathBuf,
+    pinned_file: Option<PathBuf>,
     port: u16,
     initial_filter: Option<String>,
     open_browser: bool,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
-    let server = WebServer::bind(control_socket, port, initial_filter, true)?;
+    let server = WebServer::bind_with_pins(control_socket, port, initial_filter, pinned_file, true)?;
     let url = server.url();
     println!("Artemis Arma web UI: {url}");
     println!("Press Ctrl+C to stop.");
@@ -423,6 +444,7 @@ fn route_request(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {
         ("POST", "/api/off-all") => handle_control(ctx, &["off".into(), "all".into()]),
         ("POST", "/api/cancel") => handle_post_cancel(req, ctx),
         ("POST", "/api/rename") => handle_post_rename(req, ctx),
+        ("POST", "/api/pin") => handle_post_pin(req, ctx),
         ("POST", "/api/rule/add") => handle_post_rule_add(req, ctx),
         ("POST", "/api/rule/remove") => handle_post_rule_remove(req, ctx),
         _ => HttpResponse::error(405, "Method Not Allowed", "unsupported endpoint or method"),
@@ -482,6 +504,19 @@ fn handle_get_state(ctx: &WebContext) -> HttpResponse {
         })
         .collect();
 
+    let pinned_ids: Vec<i64> = if let Some(path) = ctx.pinned_file.as_deref() {
+        let from_disk = load_pinned_sessions(path);
+        if let Ok(mut guard) = ctx.pinned_ids.lock() {
+            *guard = from_disk.clone();
+        }
+        from_disk.into_iter().collect()
+    } else {
+        ctx.pinned_ids
+            .lock()
+            .map(|guard| guard.iter().copied().collect())
+            .unwrap_or_default()
+    };
+
     HttpResponse::json(
         200,
         "OK",
@@ -491,6 +526,7 @@ fn handle_get_state(ctx: &WebContext) -> HttpResponse {
             "sessions": sessions,
             "pending": pending,
             "unhooked": unhooked,
+            "pinned_ids": pinned_ids,
             "initial_filter": ctx.initial_filter,
         }),
     )
@@ -584,6 +620,48 @@ fn handle_post_rename(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {
         return HttpResponse::error(400, "Bad Request", "invalid session name");
     };
     handle_control(ctx, &["rename".into(), id.to_string(), name])
+}
+
+fn handle_post_pin(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {
+    let Ok(body) = serde_json::from_slice::<Value>(&req.body) else {
+        return HttpResponse::error(400, "Bad Request", "invalid JSON body");
+    };
+    let Some(id) = positive_id(&body, "session_id") else {
+        return HttpResponse::error(400, "Bad Request", "session_id must be a positive integer");
+    };
+    let Some(pinned) = body.get("pinned").and_then(Value::as_bool) else {
+        return HttpResponse::error(400, "Bad Request", "pinned must be a boolean");
+    };
+    let Ok(mut guard) = ctx.pinned_ids.lock() else {
+        return HttpResponse::error(500, "Internal Server Error", "pin lock poisoned");
+    };
+    if let Some(path) = ctx.pinned_file.as_deref() {
+        match update_pinned_session(path, id, pinned) {
+            Ok(updated) => *guard = updated,
+            Err(error) => {
+                return HttpResponse::error(
+                    500,
+                    "Internal Server Error",
+                    &format!("save pins failed: {error}"),
+                );
+            }
+        }
+    } else if pinned {
+        guard.insert(id);
+    } else {
+        guard.remove(&id);
+    }
+    let pinned_ids: Vec<i64> = guard.iter().copied().collect();
+    let msg = if pinned {
+        format!("pinned #{id} to Active tab")
+    } else {
+        format!("unpinned #{id} from Active tab")
+    };
+    HttpResponse::json(
+        200,
+        "OK",
+        &json!({ "ok": true, "message": msg, "pinned_ids": pinned_ids }),
+    )
 }
 
 fn handle_post_rule_add(req: &HttpRequest, ctx: &WebContext) -> HttpResponse {

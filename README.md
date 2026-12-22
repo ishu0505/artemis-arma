@@ -101,7 +101,9 @@ Dashboard keys:
 - `+` / `-` — step countdown delay (`5`, `200`, `500`, `2000`, `5000` ms)
 - `c` — cancel an active countdown
 - `r` — rename the selected session
-- `/` — filter sessions by path, name, branch, or agent (`Esc` clears)
+- `p` (or `*`) — pin/unpin the selected session into the **★ Active** tab (shared with Web UI)
+- `a` — toggle between **★ Active** (pinned only) and **All** sessions
+- `/` — search sessions by session name, repo path, branch, or agent (`Esc` restores/clears)
 - `Tab` (or `1`/`2`/`3`) — switch between **Pending**, **Rules**, and **History**
 - `o` — switch selected session back to `native`
 - `X` (Shift+X) — **emergency off all** (immediately switches every session to `native`)
@@ -111,10 +113,10 @@ Dashboard keys:
 
 ```sh
 artemis-arma web
-# Options: --port <port>, --no-open, --path <folder>
+# Options: --port <port>, --no-open, --path <folder>, --search <name>
 ```
 
-Serves a lightweight embedded dashboard strictly on `127.0.0.1` with a fresh per-run auth token (`#token=...`) and `Host`/`Origin` CSRF protection. Close the terminal (`Ctrl+C`) when done; zero background browser/Electron overhead.
+Serves a lightweight embedded dashboard strictly on `127.0.0.1` with a fresh per-run auth token (`#token=...`), `Host`/`Origin` CSRF protection, **★ Active / All Sessions** pinning tabs, and live search (`/`). Close the terminal (`Ctrl+C`) when done; zero background browser/Electron overhead.
 
 ### 3. Or control from any terminal CLI
 

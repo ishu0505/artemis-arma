@@ -1,6 +1,7 @@
 use crate::{
     Result,
     ipc::control_request_args,
+    paths::{load_pinned_sessions, toggle_pinned_session},
     radar::{RADAR_INTERVAL, RadarProcess, RadarScanner, deduplicate_radar},
 };
 use crossterm::{
@@ -18,8 +19,9 @@ use ratatui::{
 };
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -38,6 +40,12 @@ pub enum RowSelection {
 pub enum VisibleRow<'a> {
     Tracked(&'a SessionSnapshot),
     Unhooked(&'a RadarProcess),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionView {
+    All,
+    Active,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -107,6 +115,10 @@ pub struct TuiState {
     pub sessions: Vec<SessionSnapshot>,
     pub radar_processes: Vec<RadarProcess>,
     cached_unhooked: Vec<RadarProcess>,
+    pub pinned_ids: BTreeSet<i64>,
+    pinned_file: Option<PathBuf>,
+    pub session_view: SessionView,
+    initial_view_resolved: bool,
     pub pending: Vec<PendingSnapshot>,
     pub rules: Vec<RuleSnapshot>,
     pub history: Vec<HistorySnapshot>,
@@ -129,6 +141,10 @@ impl TuiState {
             sessions: Vec::new(),
             radar_processes: Vec::new(),
             cached_unhooked: Vec::new(),
+            pinned_ids: BTreeSet::new(),
+            pinned_file: None,
+            session_view: SessionView::All,
+            initial_view_resolved: false,
             pending: Vec::new(),
             rules: Vec::new(),
             history: Vec::new(),
@@ -143,14 +159,61 @@ impl TuiState {
         }
     }
 
+    /// Attach a persistence file for pinned ("Active" tab) session IDs and load existing pins.
+    pub fn attach_pinned_file(&mut self, path: PathBuf) {
+        self.pinned_ids = load_pinned_sessions(&path);
+        self.pinned_file = Some(path);
+    }
+
+    /// Reload pinned session IDs from disk so changes made in Web UI appear live in TUI.
+    pub fn reload_pinned_from_disk(&mut self) {
+        if let Some(path) = self.pinned_file.as_deref() {
+            let reloaded = load_pinned_sessions(path);
+            if reloaded != self.pinned_ids {
+                self.pinned_ids = reloaded;
+                self.sync_selection();
+            }
+        }
+    }
+
+    /// Pin or unpin a tracked session ID; persists before updating memory when a pin file is attached.
+    pub fn toggle_pin(&mut self, session_id: i64) -> Result<bool> {
+        let now_pinned = if let Some(path) = self.pinned_file.as_deref() {
+            let (pinned, updated) = toggle_pinned_session(path, session_id)?;
+            self.pinned_ids = updated;
+            pinned
+        } else if self.pinned_ids.contains(&session_id) {
+            self.pinned_ids.remove(&session_id);
+            false
+        } else {
+            self.pinned_ids.insert(session_id);
+            true
+        };
+        self.sync_selection();
+        Ok(now_pinned)
+    }
+
+    /// Toggle between the Active (pinned-only) view and the All sessions view.
+    pub fn toggle_session_view(&mut self) {
+        self.initial_view_resolved = true;
+        self.session_view = match self.session_view {
+            SessionView::All => SessionView::Active,
+            SessionView::Active => SessionView::All,
+        };
+        self.sync_selection();
+    }
+
     pub fn filtered_sessions(&self) -> Vec<&SessionSnapshot> {
         let needle = self.filter.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            return self.sessions.iter().collect();
-        }
         self.sessions
             .iter()
             .filter(|s| {
+                if self.session_view == SessionView::Active && !self.pinned_ids.contains(&s.id) {
+                    return false;
+                }
+                if needle.is_empty() {
+                    return true;
+                }
                 s.scope.to_ascii_lowercase().contains(&needle)
                     || s.name.to_ascii_lowercase().contains(&needle)
                     || s.provider.to_ascii_lowercase().contains(&needle)
@@ -194,18 +257,20 @@ impl TuiState {
             .collect();
     }
 
-    /// Combined ordered table rows: tracked daemon sessions first, then read-only unhooked processes.
+    /// Combined ordered table rows: tracked sessions first, then read-only unhooked processes in All view.
     pub fn visible_rows(&self) -> Vec<VisibleRow<'_>> {
         let mut rows: Vec<VisibleRow<'_>> = self
             .filtered_sessions()
             .into_iter()
             .map(VisibleRow::Tracked)
             .collect();
-        rows.extend(
-            self.unhooked_processes()
-                .into_iter()
-                .map(VisibleRow::Unhooked),
-        );
+        if self.session_view == SessionView::All {
+            rows.extend(
+                self.unhooked_processes()
+                    .into_iter()
+                    .map(VisibleRow::Unhooked),
+            );
+        }
         rows
     }
 
@@ -287,6 +352,14 @@ impl TuiState {
             .map(|rows| rows.iter().filter_map(parse_pending).collect())
             .unwrap_or_default();
         self.daemon_online = true;
+        if !self.initial_view_resolved {
+            self.initial_view_resolved = true;
+            if self.filter.trim().is_empty()
+                && self.sessions.iter().any(|s| self.pinned_ids.contains(&s.id))
+            {
+                self.session_view = SessionView::Active;
+            }
+        }
         self.recompute_unhooked();
         self.sync_selection();
         Ok(())
@@ -358,11 +431,18 @@ impl Drop for TerminalGuard {
 }
 
 /// Run the interactive terminal dashboard talking to the background daemon's control socket.
-pub fn run_tui(control_socket: &Path, initial_filter: Option<String>) -> Result<()> {
+pub fn run_tui(
+    control_socket: &Path,
+    pinned_file: Option<PathBuf>,
+    initial_filter: Option<String>,
+) -> Result<()> {
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     let mut state = TuiState::new(initial_filter);
+    if let Some(path) = pinned_file {
+        state.attach_pinned_file(path);
+    }
     let mut radar = RadarScanner::spawn(RADAR_INTERVAL);
     refresh(&mut state, control_socket);
     let mut last_poll = Instant::now();
@@ -399,6 +479,7 @@ fn row_selection(row: &VisibleRow<'_>) -> RowSelection {
 }
 
 fn refresh(state: &mut TuiState, socket: &Path) {
+    state.reload_pinned_from_disk();
     match control_request_args(socket, &["status-json".into()]) {
         Ok(raw) => {
             if let Err(error) = state.apply_status_json(&raw) {
@@ -540,6 +621,30 @@ fn handle_normal_key(state: &mut TuiState, key: KeyEvent, socket: &Path) -> bool
                 state.sync_selection();
             }
         }
+        KeyCode::Char('a') => {
+            state.toggle_session_view();
+            state.banner = Some(match state.session_view {
+                SessionView::Active => "view: Active tab (pinned sessions only)".into(),
+                SessionView::All => "view: All sessions".into(),
+            });
+        }
+        KeyCode::Char('p') | KeyCode::Char('*') => match state.selected_visible_row() {
+            Some(VisibleRow::Tracked(session)) => {
+                let id = session.id;
+                let name = session.name.clone();
+                match state.toggle_pin(id) {
+                    Ok(true) => state.banner = Some(format!("pinned #{id} ({name}) to Active tab")),
+                    Ok(false) => {
+                        state.banner = Some(format!("unpinned #{id} ({name}) from Active tab"))
+                    }
+                    Err(error) => state.banner = Some(format!("save pins failed: {error}")),
+                }
+            }
+            Some(VisibleRow::Unhooked(_)) => {
+                state.banner = Some(UNHOOKED_READONLY_MSG.into());
+            }
+            None => {}
+        },
         KeyCode::Char('r') => match state.selected_visible_row() {
             Some(VisibleRow::Tracked(session)) => {
                 let id = session.id;
@@ -700,7 +805,7 @@ fn render_header(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiStat
     ));
     if !state.filter.is_empty() {
         spans.push(Span::styled(
-            format!("   Filter: {}", state.filter),
+            format!("   Search: {}", state.filter),
             Style::default().fg(Color::Yellow),
         ));
     }
@@ -713,20 +818,24 @@ fn render_header(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiStat
     let header = Paragraph::new(Line::from(spans)).block(
         Block::default()
             .borders(Borders::ALL)
-            .title("Status (q quit, / filter, m mode, +/- delay, c cancel, r rename, o off)"),
+            .title("Status (q quit, / search, a active/all, p pin, m mode, +/- delay, c cancel, r rename, o off)"),
     );
     frame.render_widget(header, area);
 }
 
 fn render_sessions(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiState) {
     let visible = state.visible_rows();
-    let mut tracked_count = 0usize;
-    let mut unhooked_count = 0usize;
+    let active_total = state
+        .sessions
+        .iter()
+        .filter(|s| state.pinned_ids.contains(&s.id))
+        .count();
+    let all_tracked = state.sessions.len();
+    let all_unhooked = state.unhooked_processes().len();
     let rows: Vec<Row> = visible
         .iter()
         .map(|row| match row {
             VisibleRow::Tracked(s) => {
-                tracked_count += 1;
                 let mode_color = match s.active_mode.as_str() {
                     "all" => Color::Yellow,
                     "whitelist" => Color::Green,
@@ -734,10 +843,19 @@ fn render_sessions(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiSt
                 };
                 let branch = s.branch.as_deref().unwrap_or("-");
                 let live_badge = if s.live { "live" } else { "idle" };
+                let pinned = state.pinned_ids.contains(&s.id);
+                let name_cell = if pinned {
+                    Cell::from(Span::styled(
+                        format!("★ {}", s.name),
+                        Style::default().fg(Color::Yellow),
+                    ))
+                } else {
+                    Cell::from(s.name.clone())
+                };
                 Row::new(vec![
                     Cell::from(format!("#{}", s.id)),
                     Cell::from(s.provider.clone()),
-                    Cell::from(s.name.clone()),
+                    name_cell,
                     Cell::from(format!("{} ({branch})", s.scope)),
                     Cell::from(live_badge),
                     Cell::from(Span::styled(
@@ -749,7 +867,6 @@ fn render_sessions(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiSt
                 ])
             }
             VisibleRow::Unhooked(proc) => {
-                unhooked_count += 1;
                 let branch = proc.branch.as_deref().unwrap_or("-");
                 Row::new(vec![
                     Cell::from("-"),
@@ -771,10 +888,14 @@ fn render_sessions(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiSt
     ])
     .style(Style::default().add_modifier(Modifier::BOLD));
 
-    let title = if unhooked_count > 0 {
-        format!("Sessions ({tracked_count} tracked, {unhooked_count} unhooked)")
+    let all_label = if all_unhooked > 0 {
+        format!("All ({all_tracked} + {all_unhooked} unhooked)")
     } else {
-        format!("Tracked Sessions ({tracked_count})")
+        format!("All ({all_tracked})")
+    };
+    let title = match state.session_view {
+        SessionView::Active => format!("[★ Active ({active_total})]  {all_label}  (a switch, p pin)"),
+        SessionView::All => format!("★ Active ({active_total})  [{all_label}]  (a switch, p pin)"),
     };
 
     let table = Table::new(
@@ -934,7 +1055,7 @@ fn render_history(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiSta
 
 fn render_input(frame: &mut Frame, area: ratatui::layout::Rect, state: &TuiState) {
     let title = match state.input_mode {
-        InputMode::Filter => "Filter by path / name / agent (Enter apply, Esc cancel)",
+        InputMode::Filter => "Search by session name / repo / branch / agent (Enter apply, Esc cancel)",
         InputMode::Rename => "Rename selected session (Enter save, Esc cancel)",
         InputMode::Normal => "",
     };
